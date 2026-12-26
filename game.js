@@ -11,6 +11,9 @@ const LOOK = 0.55;           // how far one whole pass opens the gulls' eye on a
 const CALM = 1.2;            // how far one whole pass closes it on a turtle in a shadow
 const SHADOW = 2.5;          // shadow length in rock widths, before distance from the lamp stretches it
 const LINGER = 0.5;          // the lamp slows to this share of its speed as it crosses the turtle
+const REACH = 46;            // a crab puts its claws up when a crawling turtle is this close
+const PINCH = 34;            // and pinches one still this close when the warning runs out
+const WARN = 0.75;           // seconds the claws are up before the pinch
 const GLIDE = 1.5;           // seconds a gull's shadow takes to cross the sand
 const TAU = Math.PI * 2;
 
@@ -104,7 +107,7 @@ function makeBeach(n, seed) {
   const crabs = [];
   for (let i = 0; i < c.crabs; i++) {
     const y = lerp(top + 40, bottom - 60, (i + 0.3 + rand() * 0.4) / c.crabs);
-    crabs.push({ x: 60 + rand() * 280, y, vx: (rand() < 0.5 ? -1 : 1) * (26 + rand() * 16), walk: rand() * 9, seen: 0, sx: 0, sy: 0, click: rand() * 2 });
+    crabs.push({ x: 60 + rand() * 280, y, vx: (rand() < 0.5 ? -1 : 1) * (26 + rand() * 16), walk: rand() * 9, seen: 0, held: false, rile: 0, click: rand() * 2 });
   }
   return { n, ...c, H, nest, things, circles, pits, crabs, rand };
 }
@@ -277,24 +280,44 @@ function turtleArt(g, t, tuck, phase) {
   g.restore();
 }
 
-function crabArt(g, x, y, walk) {
+// claws runs from -1 (over its eyes, in the light) through 0 (walking) to 1 (up, about to pinch).
+function crabArt(g, x, y, walk, claws) {
+  const up = Math.max(0, claws), shy = Math.max(0, -claws);
   g.save();
   g.translate(x, y);
-  g.strokeStyle = '#a8412f'; g.lineWidth = 2.2; g.lineCap = 'round';
+  g.scale(1 + up * 0.2, 1 + up * 0.2);
+  g.lineCap = 'round';
   for (const s of [-1, 1]) {
+    g.strokeStyle = '#a8412f'; g.lineWidth = 2.2;
     for (let i = 0; i < 3; i++) {
       const l = Math.sin(walk * 9 + i * 2 + s) * 2.4;
       g.beginPath(); g.moveTo(s * 8, i * 3 - 1); g.lineTo(s * 14, i * 4 - 4 + l); g.lineTo(s * 17, i * 5 + 1 + l); g.stroke();
     }
-    g.beginPath(); g.moveTo(s * 8, -4); g.lineTo(s * 13, -10); g.stroke();
-    g.fillStyle = '#e0644a';
-    g.beginPath(); g.arc(s * 13, -13, 5, 0.4 + (s < 0 ? 0.6 : 0), TAU - 0.9 + (s < 0 ? 0.6 : 0)); g.lineTo(s * 13, -13); g.fill();
   }
   g.fillStyle = '#d5563f'; g.beginPath(); g.ellipse(0, 0, 11.5, 8.4, 0, 0, TAU); g.fill();
   g.fillStyle = '#ec8263'; g.beginPath(); g.ellipse(-1, -2.4, 7.6, 3.6, 0, 0, TAU); g.fill();
   g.fillStyle = '#fff'; g.beginPath(); g.arc(-3.6, -8.6, 2.5, 0, TAU); g.arc(3.6, -8.6, 2.5, 0, TAU); g.fill();
   g.fillStyle = '#1c1420'; g.beginPath(); g.arc(-3.4, -8.8, 1.2, 0, TAU); g.arc(3.8, -8.8, 1.2, 0, TAU); g.fill();
+  const cx = 13 + up * 5 - shy * 8, cy = -13 - up * 11 + shy * 4, size = 5 + up * 2.5;
+  for (const s of [-1, 1]) {
+    g.strokeStyle = '#a8412f'; g.lineWidth = 2.2 + up;
+    g.beginPath(); g.moveTo(s * 8, -4); g.lineTo(s * (13 + up * 5), -9 - up * 5); g.lineTo(s * cx, cy); g.stroke();
+    // Each claw is a disc with a bite out of it. The bite points up when the claws do.
+    const bite = lerp(-0.25, -Math.PI / 2, up), open = 0.45 + up * 0.2;
+    g.fillStyle = '#e0644a';
+    g.beginPath(); g.moveTo(s * cx, cy); g.arc(s * cx, cy, size, bite + open, bite - open + TAU); g.fill();
+  }
   g.restore();
+}
+
+// A crab's eyes hold the light for a few seconds after the lamp has gone.
+function crabEyes(g, x, y, glow) {
+  for (const s of [-1, 1]) {
+    g.fillStyle = `rgba(255,214,130,${0.22 * glow})`;
+    g.beginPath(); g.arc(x + s * 3.8, y - 8.6, 5.5, 0, TAU); g.fill();
+    g.fillStyle = `rgba(255,232,170,${0.95 * glow})`;
+    g.beginPath(); g.arc(x + s * 3.8, y - 8.6, 2, 0, TAU); g.fill();
+  }
 }
 
 function gullArt(g, x, y, s, flap) {
@@ -364,6 +387,7 @@ const sound = {
   missed() { this.tone(330, 247, 0.5, 0.06); },
   tuck() { this.tone(300, 170, 0.09, 0.09, 'triangle'); },
   crab(pan, v) { this.tone(1500, 900, 0.03, v, 'square', pan); this.tone(1700, 950, 0.03, v, 'square', pan, 0.07); },
+  claws(pan) { for (let i = 0; i < 4; i++) this.tone(2100, 1200, 0.04, 0.13, 'square', pan, i * 0.11); },
   gull() { for (let i = 0; i < 3; i++) this.tone(1250 - i * 60, 720, 0.24, 0.1, 'sawtooth', 0.2, i * 0.2); },
   snatch() { this.hiss(700, 0.35, 0.35); this.tone(420, 90, 0.4, 0.2, 'triangle'); },
   rumble() { this.hiss(90, 1.4, 0.9); },
@@ -405,7 +429,7 @@ function begin() {
 
 function say(text, secs) { $('hint').textContent = text; $('hint').classList.add('on'); hintFor = secs; }
 
-const HINTS = [null, 'Crabs pinch. Tuck in and they walk right past.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Listen for thunder. Lightning shows everything.', 'Last one. Go.'];
+const HINTS = [null, 'The light stops crabs. Look where they are.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Listen for thunder. Lightning shows everything.', 'Last one. Go.'];
 
 function finish(home) {
   results.push(home);
@@ -549,13 +573,7 @@ function step(dt) {
     const near = mode === 'crawl' ? clamp(1 - angleGap(here, angle) / 0.9, 0, 1) : 0;
     sound.hum.gain.setTargetAtTime(near * near * 0.13, sound.ctx.currentTime, 0.05);
   }
-  for (const c of b.crabs) {
-    c.walk += dt;
-    c.x += c.vx * dt;
-    const bump = b.circles.some(q => Math.hypot(c.x - q.x, c.y - q.y) < q.r + 15 && (q.x - c.x) * c.vx > 0);
-    if (bump || (c.x < 26 && c.vx < 0) || (c.x > W - 26 && c.vx > 0)) c.vx = -c.vx;
-    if (flash > 0.3 || (inBeam(c.x, c.y) && !shaded(c.x, c.y))) { c.seen = 1; c.sx = c.x; c.sy = c.y; } else c.seen = Math.max(0, c.seen - dt * 0.7);
-  }
+  crabs(dt);
   if (mode === 'crawl') crawl(dt);
   else if (mode === 'swim') {
     over += dt;
@@ -568,6 +586,39 @@ function step(dt) {
     if (over > 2) finish(false);
   }
   if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
+}
+
+// The light stops a crab where it stands, and so does a gull overhead. In the dark it walks, and if
+// a turtle crawls too close it puts its claws up first. Tuck in or back off and it loses interest.
+function crabs(dt) {
+  const t = turtle;
+  for (const c of b.crabs) {
+    const lit = flash > 0.3 || (inBeam(c.x, c.y) && !shaded(c.x, c.y)), d = Math.hypot(c.x - t.x, c.y - t.y);
+    c.held = lit || !!dive;
+    c.seen = lit ? 1 : Math.max(0, c.seen - dt * 0.28);
+    if (mode === 'taken' && t.by === 'crab') continue;
+    if (mode === 'crawl' && !c.held && d < REACH && t.tuck < 0.5) {
+      if (!c.rile) {
+        sound.claws((c.x - t.x) / 60);
+        if (!told.claws) { told.claws = true; say('Claws up. Let go!', 1.6); }
+      }
+      c.rile = Math.min(1, c.rile + dt / WARN);
+      if (c.rile === 1 && d < PINCH) { lose('crab'); return; }
+      continue;
+    }
+    if (c.rile) {
+      c.rile = Math.max(0, c.rile - dt / 0.5);
+      if (!c.rile) c.vx = Math.abs(c.vx) * (c.x < t.x ? -1 : 1);   // off it goes, away from the turtle
+      continue;
+    }
+    if (c.held) continue;
+    c.walk += dt;
+    c.x += c.vx * dt;
+    const bump = b.circles.some(q => Math.hypot(c.x - q.x, c.y - q.y) < q.r + 15 && (q.x - c.x) * c.vx > 0);
+    if (bump || (c.x < 26 && c.vx < 0) || (c.x > W - 26 && c.vx > 0)) c.vx = -c.vx;
+    c.click -= dt;
+    if (mode === 'crawl' && d < 150 && c.click < 0) { sound.crab((c.x - t.x) / 120, 0.05 * (1 - d / 160)); c.click = 0.5 + d / 200; }
+  }
 }
 
 // A gull can't land on a turtle pressed up against a rock or a log.
@@ -628,13 +679,6 @@ function crawl(dt) {
       sound.hiss(700, 0.2, 0.2); notice = 0.5;
     }
     if (dive.t > STRIKE + 1) dive = null;
-  }
-
-  for (const c of b.crabs) {
-    const d = Math.hypot(c.x - t.x, c.y - t.y);
-    c.click -= dt;
-    if (d < 150 && c.click < 0) { sound.crab((c.x - t.x) / 120, 0.05 * (1 - d / 160)); c.click = 0.5 + d / 200; }
-    if (d < 21 && t.tuck < 0.5) return lose('crab');
   }
 
   if (b.storm) {
@@ -735,9 +779,10 @@ function draw() {
   if (glance && mode !== 'swim') gullShadow(g);
   const t = turtle;
   for (const c of b.crabs) {
-    if (c.seen > 0) { g.globalAlpha = c.seen; crabArt(g, c.sx, c.sy, c.walk); }
     const near = clamp(1.5 - Math.hypot(c.x - t.x, c.y - t.y) / 62, 0, 0.75) * (mode === 'end' ? 0 : 1);
-    if (near > 0 && c.seen < 1) { g.globalAlpha = near; crabArt(g, c.x, c.y, c.walk); }
+    const body = c.rile ? 1 : Math.max(near, c.seen * 4 - 3);   // the body fades fast, the eyes slowly
+    if (body > 0) { g.globalAlpha = body; crabArt(g, c.x, c.y, c.walk, c.rile ? Math.min(1, c.rile * 5) : c.held ? -1 : 0); g.globalAlpha = 1; }
+    if (body < 1 && c.seen > 0) crabEyes(g, c.x, c.y, c.seen);
     g.globalAlpha = 1;
   }
 

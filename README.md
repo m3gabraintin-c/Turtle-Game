@@ -13,7 +13,9 @@ Open `index.html` in a browser, or run `python3 -m http.server` in this folder. 
 - Tucked in the open, you get away with it once. The gulls' eye turns red, and the next time the light finds you a gull comes down.
 - Rocks and logs throw shadows. If the light goes over while you're in one, the gulls forget you.
 - If a gull dives, get up against a rock or a log before it lands.
-- Crabs pinch, but they walk past a tucked turtle. Footprints slow you down.
+- The light stops crabs, so you can see where they are. Their eyes shine for a few seconds after it goes.
+- In the dark, a crab puts its claws up before it pinches. Tuck in or back off and it wanders away.
+- Footprints slow you down.
 
 The first run each day uses the same beaches for everyone. "Try another beach" gives you random ones.
 
