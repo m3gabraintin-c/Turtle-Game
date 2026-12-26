@@ -6,7 +6,12 @@ const W = 400, SEA = 150, LAMP = { x: W + 26, y: 62 }, CLUTCH = 7;
 const MASK = 1;              // light mask resolution, in pixels per world unit
 const SCENE = 2;             // sand picture resolution
 const TURTLE_R = 11, SPEED = 80;
-const STRIKE = 1.9;          // seconds from being spotted to the gull landing
+const STRIKE = 1.6;          // seconds from being spotted to the gull landing
+const LOOK = 0.55;           // how far one whole pass opens the gulls' eye on a turtle tucked in the open
+const CALM = 1.2;            // how far one whole pass closes it on a turtle in a shadow
+const SHADOW = 2.5;          // shadow length in rock widths, before distance from the lamp stretches it
+const LINGER = 0.5;          // the lamp slows to this share of its speed as it crosses the turtle
+const GLIDE = 1.5;           // seconds a gull's shadow takes to cross the sand
 const TAU = Math.PI * 2;
 
 const $ = id => document.getElementById(id);
@@ -74,7 +79,7 @@ function makeBeach(n, seed) {
       let tilt = 0;
       if (log) {
         tilt = (rand() - 0.5) * 0.9;
-        for (let k = -2; k <= 2; k++) parts.push({ x: x + Math.cos(tilt) * k * 13, y: y + Math.sin(tilt) * k * 13, r: 11, log: true });
+        for (let k = -2; k <= 2; k++) parts.push({ x: x + Math.cos(tilt) * k * 13, y: y + Math.sin(tilt) * k * 13, r: 11, log: { x, y, tilt } });
       } else {
         parts.push({ x, y, r: 19 + rand() * 16 });
       }
@@ -355,6 +360,8 @@ const sound = {
     s.connect(f).connect(g).connect(this.out); s.start(t, Math.random() * 2); s.stop(t + len);
   },
   crawl() { this.hiss(1900, 0.09, 0.05); },
+  look() { this.tone(62, 44, 0.16, 0.3); this.tone(58, 40, 0.2, 0.24, 'sine', 0, 0.2); this.tone(980, 640, 0.4, 0.035, 'sawtooth', -0.3, 0.3); },
+  missed() { this.tone(330, 247, 0.5, 0.06); },
   tuck() { this.tone(300, 170, 0.09, 0.09, 'triangle'); },
   crab(pan, v) { this.tone(1500, 900, 0.03, v, 'square', pan); this.tone(1700, 950, 0.03, v, 'square', pan, 0.07); },
   gull() { for (let i = 0; i < 3; i++) this.tone(1250 - i * 60, 720, 0.24, 0.1, 'sawtooth', 0.2, i * 0.2); },
@@ -369,6 +376,7 @@ let b, sandPic, mask, maskG, beamCv, beamG, litCv, litG;
 let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(), daily = true;
 let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
 let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
+let glance = null, swept = 0, told = {};       // a gull's shadow going over, how far the lamp just turned, tips already given
 let hintFor = 0, pointer = null, trackGap = 0, over = 0, stats;
 const keys = new Set();
 
@@ -378,16 +386,16 @@ function load(n) {
   sandPic = s;
   mask = canvas(W * MASK, b.H * MASK); maskG = mask.getContext('2d');
   beamCv = canvas(W * MASK, b.H * MASK); beamG = beamCv.getContext('2d');
-  turtle = { x: b.nest.x, y: b.nest.y - 6, face: -Math.PI / 2, tuck: 1, phase: 0, scale: 1, lit: false, moving: false, stuck: 0 };
+  turtle = { x: b.nest.x, y: b.nest.y - 6, face: -Math.PI / 2, tuck: 1, phase: 0, scale: 1, lit: false, moving: false, stuck: 0, seen: 0, hid: 0, eyed: 0 };
   angle = b.speed > 0 ? Math.PI * 1.35 : Math.PI * 0.05;
   spin = b.speed; spinFor = 9;
-  notice = 0; dive = null; storm = null; stormIn = 6; flash = 0; over = 0;
+  notice = 0; dive = null; glance = null; storm = null; stormIn = 6; flash = 0; over = 0;
   camY = targetCam();
 }
 
 function begin() {
   sound.start();
-  results = [];
+  results = []; told = {};
   $('title').hidden = $('end').hidden = true;
   load(0);
   mode = 'crawl';
@@ -432,11 +440,24 @@ function eggs() {
 
 const inBeam = (x, y) => angleGap(Math.atan2(y - LAMP.y, x - LAMP.x), angle) < b.wedge / 2;
 
+// How far from the lamp a shadow ends, looking along one ray. The lamp is high up, so shadows
+// are longer far down the beach and short near the sea. off runs from -1 to 1 across the shadow.
+function shadowEnd(c, ray, off) {
+  const away = Math.hypot(c.x - LAMP.x, c.y - LAMP.y);
+  if (!c.log) return away + c.r * (SHADOW + away / 260) * (0.6 + 0.4 * Math.sqrt(Math.max(0, 1 - off * off)));
+  // A log's shadow is measured from the line down its middle, so its five parts make one straight edge.
+  const l = c.log, dx = l.x - LAMP.x, dy = l.y - LAMP.y, tx = Math.cos(l.tilt), ty = Math.sin(l.tilt);
+  const line = (dx * ty - dy * tx) / (Math.cos(ray) * ty - Math.sin(ray) * tx);
+  return clamp(line || away, away - 14, away + 14) + 20 * (SHADOW + Math.hypot(dx, dy) / 260);
+}
+
 function shaded(x, y) {
   const dx = x - LAMP.x, dy = y - LAMP.y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
   return b.circles.some(c => {
     const along = (c.x - LAMP.x) * ux + (c.y - LAMP.y) * uy;
-    return along > 0 && along < len - 2 && Math.abs((c.x - LAMP.x) * uy - (c.y - LAMP.y) * ux) < c.r * 0.96;
+    if (along <= 0 || along >= len - 2) return false;
+    const off = ((c.x - LAMP.x) * uy - (c.y - LAMP.y) * ux) / (c.r * 0.96);
+    return Math.abs(off) < 1 && len < shadowEnd(c, Math.atan2(dy, dx), off);
   });
 }
 
@@ -466,11 +487,13 @@ function castBeam(fade) {
     const a = Math.atan2(c.y - LAMP.y, c.x - LAMP.x), px = -Math.sin(a) * c.r * 0.96, py = Math.cos(a) * c.r * 0.96;
     const back = c.log ? c.r : 0, ox = c.x + Math.cos(a) * back, oy = c.y + Math.sin(a) * back;
     const ax = ox + px, ay = oy + py, bx = ox - px, by = oy - py;
-    const k = far / Math.hypot(c.x - LAMP.x, c.y - LAMP.y);
+    const away = Math.hypot(c.x - LAMP.x, c.y - LAMP.y);
     g.beginPath();
     g.moveTo(ax, ay);
-    g.lineTo(LAMP.x + (ax - LAMP.x) * k, LAMP.y + (ay - LAMP.y) * k);
-    g.lineTo(LAMP.x + (bx - LAMP.x) * k, LAMP.y + (by - LAMP.y) * k);
+    for (let i = 8; i >= -8; i--) {
+      const off = i / 8, turn = a + Math.asin(off * c.r * 0.96 / away), d = shadowEnd(c, turn, off);
+      g.lineTo(LAMP.x + Math.cos(turn) * d, LAMP.y + Math.sin(turn) * d);
+    }
     g.lineTo(bx, by);
     g.fill();
   }
@@ -509,7 +532,15 @@ function step(dt) {
     if (spinFor < 0 && Math.sin(angle) < -0.5) { spin = -spin; spinFor = 7 + b.rand() * 8; }
   }
   // Behind the title the beam idles back and forth over the beach.
-  angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + spin * dt);
+  // Crossing, it drags a little as it passes the turtle.
+  let turn = spin * dt;
+  if (mode === 'crawl') {
+    const gap = angleGap(Math.atan2(turtle.y - LAMP.y, turtle.x - LAMP.x), angle) - b.wedge / 2;
+    turn *= lerp(1, LINGER, clamp(1 - gap / 0.2, 0, 1));
+  }
+  swept = Math.abs(turn);
+  angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + turn);
+  if (glance && (glance.t += dt) > GLIDE) glance = null;
   if (!blind) castBeam(1 - Math.exp(-dt * 0.7));
   flash = Math.max(0, flash - dt * 1.5);
 
@@ -567,11 +598,24 @@ function crawl(dt) {
     if (d < need) { t.x = c.x + dx / d * need; t.y = c.y + dy / d * need; }
   }
 
-  // Being seen. Crawling in the light is nearly always fatal; tucked, you pass for a stone, for a while.
-  const beam = inBeam(t.x, t.y) && !shaded(t.x, t.y);
+  // Being seen. Crawling in the light is nearly always fatal. Tucked in the open, the gulls look
+  // once and remember, so a second pass brings one down. Only the light missing you in a shadow
+  // makes them forget. Passes are counted by how far the lamp turns, so its speed doesn't matter.
+  const under = inBeam(t.x, t.y), dark = shaded(t.x, t.y), beam = under && !dark, part = swept / b.wedge;
   t.lit = beam || flash > 0.35;
   if (!dive) {
-    notice += t.lit ? (t.tuck > 0.6 ? 0.42 : 3.4) * dt : -0.045 * dt;
+    if (beam) {
+      if (!t.seen) { glance = { t: 0, x: t.x, y: t.y }; sound.look(); }
+      t.seen += part;
+      notice += t.tuck > 0.6 ? LOOK * part : 3.4 * dt;
+    } else if (t.lit) notice += t.tuck > 0.6 ? 0 : 3.4 * dt;   // lightning only catches a crawler
+    else if (under) { t.hid += part; notice -= CALM * part; }
+    if (!under && (t.seen || t.hid)) {
+      if (t.seen > 0.5 && !told.look) { told.look = true; say('They saw something. Next time, be in a shadow.', 3.4); }
+      else if (t.hid > 0.8 && t.eyed > 0.3) { sound.missed(); if (!told.missed) { told.missed = true; say('Missed you. They\u2019ve forgotten.', 2.4); } }
+      t.seen = t.hid = 0;
+    }
+    if (!under) t.eyed = notice;
     notice = clamp(notice, 0, 1);
     if (notice >= 1) { dive = { t: 0, x: t.x, y: t.y, from: t.x < W / 2 ? W + 120 : -120, hit: false }; sound.gull(); say('Gull! Get against a rock!', 1.5); }
   }
@@ -581,7 +625,7 @@ function crawl(dt) {
     if (!dive.hit && dive.t >= STRIKE) {
       dive.hit = true;
       if (!covered(t)) return lose('gull');
-      sound.hiss(700, 0.2, 0.2); notice = 0.3;
+      sound.hiss(700, 0.2, 0.2); notice = 0.5;
     }
     if (dive.t > STRIKE + 1) dive = null;
   }
@@ -688,6 +732,7 @@ function draw() {
     g.restore();
   }
 
+  if (glance && mode !== 'swim') gullShadow(g);
   const t = turtle;
   for (const c of b.crabs) {
     if (c.seen > 0) { g.globalAlpha = c.seen; crabArt(g, c.sx, c.sy, c.walk); }
@@ -779,15 +824,35 @@ function drawDive(g, t, taken) {
   gullArt(g, x, y, lerp(1.9, 0.92, k) + leave * 0.6, clock * (k < 1 ? 5 : 15));
 }
 
-// The gulls' attention: an eye that opens.
+// A gull going over for a look, seen only as its shadow on the sand.
+function gullShadow(g) {
+  const k = glance.t / GLIDE, f = Math.sin(glance.t * 5) * 5;
+  g.save();
+  g.translate(glance.x + lerp(230, -230, k), glance.y + lerp(-120, 120, k));
+  g.rotate(-2.05);
+  g.scale(1.15, 1.15);
+  g.fillStyle = `rgba(7,13,28,${0.62 * Math.sin(Math.PI * k)})`;
+  g.beginPath();
+  g.moveTo(0, -30); g.quadraticCurveTo(8, -22, 8, -9);
+  g.quadraticCurveTo(34, -30 + f, 70, 4 + f); g.quadraticCurveTo(36, -6 + f, 8, 12);
+  g.lineTo(6, 32); g.lineTo(-6, 32); g.lineTo(-8, 12);
+  g.quadraticCurveTo(-36, -6 + f, -70, 4 + f); g.quadraticCurveTo(-34, -30 + f, -8, -9);
+  g.quadraticCurveTo(-8, -22, 0, -30);
+  g.fill();
+  g.restore();
+}
+
+// The gulls' attention: an eye that opens. Red means one more look brings a gull.
 function eye(g, x, y) {
   const o = dive ? 1 : notice, w = 21, h = 1.2 + o * 11;
   g.save();
   g.translate(x, y);
+  const wide = 1 + (glance ? 0.45 * Math.sin(Math.PI * glance.t / GLIDE) : 0);
+  g.scale(wide, wide);
   g.beginPath(); g.moveTo(-w, 0); g.quadraticCurveTo(0, -h * 1.7, w, 0); g.quadraticCurveTo(0, h * 1.7, -w, 0); g.closePath();
   g.fillStyle = '#f5ecd2'; g.fill();
   g.save(); g.clip();
-  g.fillStyle = o > 0.75 ? '#e2553d' : '#e8a53c'; g.beginPath(); g.arc(0, 0, 8.6, 0, TAU); g.fill();
+  g.fillStyle = o > 0.45 ? '#e2553d' : '#e8a53c'; g.beginPath(); g.arc(0, 0, 8.6, 0, TAU); g.fill();
   g.fillStyle = '#10131f'; g.beginPath(); g.arc(0, 0, 4.2, 0, TAU); g.fill();
   g.restore();
   g.strokeStyle = '#f5ecd2'; g.lineWidth = 2; g.lineCap = 'round'; g.stroke();

@@ -9,8 +9,9 @@ Seven hatchlings cross the beach one at a time, and each crossing is harder. The
 Open `index.html` in a browser, or run `python3 -m http.server` in this folder. There's no build step and nothing to install.
 
 - Hold anywhere (or use the arrow keys or WASD) to crawl that way. Let go to tuck in.
-- Crawling in the light gets you spotted. Tucked in, you pass for a stone for a while.
-- Rocks and logs throw shadows, and nothing sees you in one.
+- Crawling in the light gets you spotted.
+- Tucked in the open, you get away with it once. The gulls' eye turns red, and the next time the light finds you a gull comes down.
+- Rocks and logs throw shadows. If the light goes over while you're in one, the gulls forget you.
 - If a gull dives, get up against a rock or a log before it lands.
 - Crabs pinch, but they walk past a tucked turtle. Footprints slow you down.
 
