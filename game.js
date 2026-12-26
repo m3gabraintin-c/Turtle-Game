@@ -1,0 +1,861 @@
+'use strict';
+// Little Dark Beach. Everything is in world units: the beach is 400 wide and
+// the sea is at the top (small y). step(dt) moves the world, draw() paints it.
+
+const W = 400, SEA = 150, LAMP = { x: W + 26, y: 62 }, CLUTCH = 7;
+const MASK = 1;              // light mask resolution, in pixels per world unit
+const SCENE = 2;             // sand picture resolution
+const TURTLE_R = 11, SPEED = 80;
+const STRIKE = 1.9;          // seconds from being spotted to the gull landing
+const TAU = Math.PI * 2;
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------------------------------------------------------------- seeded maths
+
+function rng(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function todaySeed() {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+function canvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(w);
+  c.height = Math.ceil(h);
+  return c;
+}
+
+const wrap = a => ((a % TAU) + TAU) % TAU;
+const angleGap = (a, b) => Math.abs(wrap(a - b + Math.PI) - Math.PI);
+
+// ---------------------------------------------------------------- the crossings
+
+// Each crossing adds one idea. Speed is radians a second.
+const CROSSINGS = [
+  { length: 760, rocks: 9, crabs: 0, pits: 0, speed: 0.92, wedge: 0.40 },
+  { length: 860, rocks: 10, crabs: 2, pits: 0, speed: 1.0, wedge: 0.38 },
+  { length: 960, rocks: 11, crabs: 2, pits: 5, speed: 1.08, wedge: 0.38 },
+  { length: 1020, rocks: 11, crabs: 3, pits: 5, speed: -1.12, wedge: 0.38 },
+  { length: 1080, rocks: 11, crabs: 4, pits: 6, speed: 1.2, wedge: 0.40, turns: true },
+  { length: 1140, rocks: 12, crabs: 4, pits: 7, speed: -1.2, wedge: 0.40, storm: true },
+  { length: 1240, rocks: 12, crabs: 5, pits: 8, speed: 1.28, wedge: 0.42, turns: true, storm: true },
+];
+
+function makeBeach(n, seed) {
+  const c = CROSSINGS[n];
+  const rand = rng(seed * 31 + n * 7919);
+  const H = SEA + c.length + 210;
+  const nest = { x: 120 + rand() * 160, y: H - 130 };
+  const things = [];
+  const circles = [];
+
+  // Rocks keep a gap a turtle can always squeeze through, so no beach is a dead end.
+  const GAP = TURTLE_R * 2 + 16;
+  const top = SEA + 60, bottom = nest.y - 80;
+  for (let i = 0; i < c.rocks; i++) {
+    const bandTop = top + (bottom - top) * (i / c.rocks);
+    const bandH = (bottom - top) / c.rocks;
+    for (let tries = 0; tries < 40; tries++) {
+      const log = rand() < 0.28;
+      const x = 34 + rand() * (W - 68), y = bandTop + rand() * bandH;
+      const parts = [];
+      let tilt = 0;
+      if (log) {
+        tilt = (rand() - 0.5) * 0.9;
+        for (let k = -2; k <= 2; k++) parts.push({ x: x + Math.cos(tilt) * k * 13, y: y + Math.sin(tilt) * k * 13, r: 11, log: true });
+      } else {
+        parts.push({ x, y, r: 19 + rand() * 16 });
+      }
+      const clear = parts.every(p =>
+        circles.every(q => Math.hypot(p.x - q.x, p.y - q.y) > p.r + q.r + GAP) &&
+        (p.x - p.r > GAP || p.x - p.r < 6) && (W - p.x - p.r > GAP || W - p.x - p.r < 6));
+      if (!clear) continue;
+      things.push({ kind: log ? 'log' : 'rock', x, y, tilt, r: parts[0].r, look: rand(), parts });
+      circles.push(...parts);
+      break;
+    }
+  }
+
+  const free = (x, y, r) => circles.every(q => Math.hypot(x - q.x, y - q.y) > q.r + r);
+  const pits = [];
+  for (let i = 0, tries = 0; i < c.pits && tries < 300; tries++) {
+    const x = 40 + rand() * (W - 80), y = lerp(top, bottom, rand());
+    if (!free(x, y, 24) || pits.some(p => Math.hypot(p.x - x, p.y - y) < 60)) continue;
+    pits.push({ x, y, tilt: -0.3 + rand() * 0.6, flip: rand() < 0.5 ? -1 : 1 });
+    i++;
+  }
+  const crabs = [];
+  for (let i = 0; i < c.crabs; i++) {
+    const y = lerp(top + 40, bottom - 60, (i + 0.3 + rand() * 0.4) / c.crabs);
+    crabs.push({ x: 60 + rand() * 280, y, vx: (rand() < 0.5 ? -1 : 1) * (26 + rand() * 16), walk: rand() * 9, seen: 0, sx: 0, sy: 0, click: rand() * 2 });
+  }
+  return { n, ...c, H, nest, things, circles, pits, crabs, rand };
+}
+
+// ---------------------------------------------------------------- painting the sand once
+
+function paintSand(b) {
+  const cv = canvas(W * SCENE, b.H * SCENE), g = cv.getContext('2d');
+  const rand = rng(b.n * 97 + 5);
+  g.scale(SCENE, SCENE);
+  const sand = g.createLinearGradient(0, SEA, 0, b.H);
+  sand.addColorStop(0, '#c9a673');
+  sand.addColorStop(0.12, '#e9c98d');
+  sand.addColorStop(1, '#f3dba4');
+  g.fillStyle = sand;
+  g.fillRect(0, 0, W, b.H);
+
+  // Wind ripples.
+  g.lineWidth = 2.2;
+  for (let y = SEA + 70; y < b.H; y += 11) {
+    g.strokeStyle = `rgba(150,104,58,${0.08 + rand() * 0.13})`;
+    g.beginPath();
+    const p1 = rand() * 9, p2 = rand() * 9, from = rand() * 160 - 60, to = from + 120 + rand() * 330;
+    for (let x = from; x <= to; x += 8) g.lineTo(x, y + Math.sin(x * 0.021 + p1) * 6 + Math.sin(x * 0.057 + p2) * 2.4);
+    g.stroke();
+  }
+  for (let i = 0; i < b.H * 4; i++) {
+    g.fillStyle = rand() < 0.5 ? 'rgba(120,78,42,.22)' : 'rgba(255,246,214,.45)';
+    g.fillRect(rand() * W, SEA + rand() * (b.H - SEA), 0.6 + rand(), 0.6 + rand());
+  }
+  // Shells, weed and pebbles.
+  for (let i = 0; i < b.H / 26; i++) {
+    const x = rand() * W, y = SEA + 50 + rand() * (b.H - SEA - 50), k = rand();
+    g.save();
+    g.translate(x, y);
+    g.rotate(rand() * TAU);
+    if (k < 0.4) {
+      g.fillStyle = ['#fff3dc', '#eaa58d', '#f6cdb8'][(rand() * 3) | 0];
+      g.beginPath(); g.moveTo(0, 5); g.arc(0, 0, 5, Math.PI * 1.08, Math.PI * 1.92); g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(120,60,40,.35)'; g.lineWidth = 0.6;
+      for (let a = -2; a <= 2; a++) { g.beginPath(); g.moveTo(0, 4.4); g.lineTo(a * 1.9, -4 + Math.abs(a) * 0.6); g.stroke(); }
+    } else if (k < 0.7) {
+      g.strokeStyle = '#6f7a45'; g.lineWidth = 2; g.lineCap = 'round';
+      for (let s = 0; s < 3; s++) { g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(6, -6 + s * 7, 12, 8 - s * 6, 20 + s * 3, -4 + s * 5); g.stroke(); }
+    } else {
+      g.fillStyle = 'rgba(112,92,84,.7)';
+      g.beginPath(); g.ellipse(0, 0, 2 + rand() * 3, 1.6 + rand() * 2, 0, 0, TAU); g.fill();
+    }
+    g.restore();
+  }
+  // Wet sand and foam lines.
+  const wet = g.createLinearGradient(0, SEA - 10, 0, SEA + 66);
+  wet.addColorStop(0, 'rgba(92,84,86,.95)');
+  wet.addColorStop(1, 'rgba(150,115,80,0)');
+  g.fillStyle = wet;
+  g.fillRect(0, 0, W, SEA + 66);
+
+  for (const p of b.pits) footprint(g, p);
+  nestArt(g, b.nest);
+  for (const t of b.things) (t.kind === 'log' ? logArt : rockArt)(g, t);
+  return { cv, g };
+}
+
+function footprint(g, p) {
+  g.save();
+  g.translate(p.x, p.y);
+  g.rotate(p.tilt);
+  g.scale(p.flip, 1);
+  const blob = (dx, dy, c) => {
+    g.fillStyle = c;
+    g.beginPath();
+    g.ellipse(dx, 15 + dy, 9.5, 11, 0, 0, TAU);
+    g.ellipse(dx + 1.5, -8 + dy, 12.5, 14, 0.12, 0, TAU);
+    g.fill();
+    for (let i = 0; i < 5; i++) {
+      g.beginPath();
+      g.arc(dx - 10 + i * 5.4, -27 + Math.abs(i - 0.8) * 1.9 + dy, 4.3 - i * 0.55, 0, TAU);
+      g.fill();
+    }
+  };
+  blob(-1.5, -2, 'rgba(255,244,208,.8)');
+  blob(0, 0, '#a77a4b');
+  blob(1.2, 2, '#c1935e');
+  g.restore();
+}
+
+function nestArt(g, n) {
+  g.save();
+  g.translate(n.x, n.y);
+  g.fillStyle = 'rgba(255,241,205,.8)';
+  g.beginPath(); g.ellipse(0, 2, 47, 39, 0, 0, TAU); g.fill();
+  g.fillStyle = '#b1824f';
+  g.beginPath(); g.ellipse(0, 4, 37, 29, 0, 0, TAU); g.fill();
+  g.fillStyle = '#8f6539';
+  g.beginPath(); g.ellipse(0, 0, 32, 22, 0, 0, TAU); g.fill();
+  for (const [x, y, a] of [[-17, 3, 0.3], [15, 6, -0.5], [-4, 11, 1.2], [20, -7, 0.9], [-20, -9, 2]]) {
+    g.save(); g.translate(x, y); g.rotate(a);
+    g.fillStyle = '#fff6e4'; g.beginPath(); g.arc(0, 0, 7.5, 0, Math.PI); g.lineTo(-4, -3); g.lineTo(-1, 1); g.lineTo(2, -3); g.lineTo(5, 1); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(140,110,90,.35)'; g.beginPath(); g.arc(0, 0, 7.5, 0.6, Math.PI - 0.2); g.fill();
+    g.restore();
+  }
+  g.restore();
+}
+
+function rockArt(g, t) {
+  const r = rng((t.look * 1e6) | 0), pts = [], N = 11;
+  for (let i = 0; i < N; i++) { const a = (i / N) * TAU, d = t.r * (0.92 + r() * 0.18); pts.push([Math.cos(a) * d, Math.sin(a) * d]); }
+  const shape = (k, dx, dy) => {
+    g.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const a = pts[i % N], b = pts[(i + 1) % N], mx = (a[0] + b[0]) / 2 * k + dx, my = (a[1] + b[1]) / 2 * k + dy;
+      i ? g.quadraticCurveTo(a[0] * k + dx, a[1] * k + dy, mx, my) : g.moveTo(mx, my);
+    }
+  };
+  g.save();
+  g.translate(t.x, t.y);
+  g.fillStyle = 'rgba(110,70,40,.4)'; shape(1.1, -3, 5); g.fill();
+  g.fillStyle = '#5f5a66'; shape(1, 0, 0); g.fill();
+  g.fillStyle = '#857d85'; shape(0.8, 2, -3); g.fill();
+  g.fillStyle = '#a9a09f'; shape(0.5, 5, -7); g.fill();
+  g.strokeStyle = 'rgba(50,44,56,.55)'; g.lineWidth = 1.4; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-t.r * 0.5, -t.r * 0.1); g.lineTo(-t.r * 0.15, t.r * 0.2); g.lineTo(-t.r * 0.2, t.r * 0.55); g.stroke();
+  g.fillStyle = '#e8ddca';
+  for (let i = 0; i < 6; i++) { const a = r() * TAU, d = t.r * (0.3 + r() * 0.45); g.beginPath(); g.arc(Math.cos(a) * d, Math.sin(a) * d, 1.2 + r() * 1.2, 0, TAU); g.fill(); }
+  g.restore();
+}
+
+function logArt(g, t) {
+  g.save();
+  g.translate(t.x, t.y);
+  g.rotate(t.tilt);
+  g.fillStyle = 'rgba(110,70,40,.4)'; g.beginPath(); g.roundRect(-39, -6, 78, 21, 10); g.fill();
+  g.fillStyle = '#8b7564'; g.beginPath(); g.roundRect(-38, -11, 76, 22, 10); g.fill();
+  g.fillStyle = '#b39d86'; g.beginPath(); g.roundRect(-36, -10, 70, 11, 6); g.fill();
+  g.strokeStyle = 'rgba(70,50,40,.5)'; g.lineWidth = 1.2; g.lineCap = 'round';
+  for (const [x, y, w] of [[-28, 3, 26], [-8, 6, 30], [-20, -4, 34], [8, 1, 18]]) { g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + w / 2, y - 2, x + w, y); g.stroke(); }
+  g.fillStyle = '#d8c3a3'; g.beginPath(); g.ellipse(34, 0, 5, 10, 0, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(34, 0, 2.4, 5.4, 0, 0, TAU); g.stroke();
+  g.restore();
+}
+
+// ---------------------------------------------------------------- sprites
+
+function turtleArt(g, t, tuck, phase) {
+  g.save();
+  g.translate(t.x, t.y);
+  g.rotate(t.face + Math.PI / 2);
+  const s = (t.scale || 1) * 1.12;
+  g.scale(s, s);
+  const out = 1 - tuck, w = Math.sin(phase);
+  const limb = (x, y, a, rx, ry) => { g.save(); g.translate(x * (0.45 + 0.55 * out), y * (0.5 + 0.5 * out)); g.rotate(a); g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, TAU); g.fill(); g.restore(); };
+  g.fillStyle = '#79a765';
+  limb(-10.5, -5, 0.5 + w * 0.5, 8, 3.5);
+  limb(10.5, -5, -0.5 + w * 0.5, 8, 3.5);
+  limb(-7, 9, -0.7 - w * 0.35, 4.6, 2.7);
+  limb(7, 9, 0.7 - w * 0.35, 4.6, 2.7);
+  const hy = lerp(-6, -14, out);
+  g.fillStyle = '#8fbd76';
+  g.beginPath(); g.ellipse(w * 0.6 * out, hy, 5.1, 5.7, 0, 0, TAU); g.fill();
+  if (out > 0.4) {
+    g.fillStyle = '#141a22';
+    g.beginPath(); g.arc(-2.8 + w * 0.6, hy - 1.6, 1.25, 0, TAU); g.arc(2.8 + w * 0.6, hy - 1.6, 1.25, 0, TAU); g.fill();
+  }
+  g.fillStyle = '#274d3e'; g.beginPath(); g.ellipse(0, 0, 9.6, 11.6, 0, 0, TAU); g.fill();
+  g.fillStyle = '#4c8259';
+  g.beginPath(); g.moveTo(0, -7.4); g.lineTo(4.4, -3.6); g.lineTo(4, 3); g.lineTo(0, 6.6); g.lineTo(-4, 3); g.lineTo(-4.4, -3.6); g.closePath(); g.fill();
+  g.strokeStyle = '#8cb96f'; g.lineWidth = 0.9;
+  g.stroke();
+  for (const [a, b, c, d] of [[4.4, -3.6, 8.2, -5], [4, 3, 7.8, 5.8], [-4.4, -3.6, -8.2, -5], [-4, 3, -7.8, 5.8], [0, 6.6, 0, 10.6], [0, -7.4, 0, -10.6]]) { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); }
+  g.restore();
+}
+
+function crabArt(g, x, y, walk) {
+  g.save();
+  g.translate(x, y);
+  g.strokeStyle = '#a8412f'; g.lineWidth = 2.2; g.lineCap = 'round';
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const l = Math.sin(walk * 9 + i * 2 + s) * 2.4;
+      g.beginPath(); g.moveTo(s * 8, i * 3 - 1); g.lineTo(s * 14, i * 4 - 4 + l); g.lineTo(s * 17, i * 5 + 1 + l); g.stroke();
+    }
+    g.beginPath(); g.moveTo(s * 8, -4); g.lineTo(s * 13, -10); g.stroke();
+    g.fillStyle = '#e0644a';
+    g.beginPath(); g.arc(s * 13, -13, 5, 0.4 + (s < 0 ? 0.6 : 0), TAU - 0.9 + (s < 0 ? 0.6 : 0)); g.lineTo(s * 13, -13); g.fill();
+  }
+  g.fillStyle = '#d5563f'; g.beginPath(); g.ellipse(0, 0, 11.5, 8.4, 0, 0, TAU); g.fill();
+  g.fillStyle = '#ec8263'; g.beginPath(); g.ellipse(-1, -2.4, 7.6, 3.6, 0, 0, TAU); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(-3.6, -8.6, 2.5, 0, TAU); g.arc(3.6, -8.6, 2.5, 0, TAU); g.fill();
+  g.fillStyle = '#1c1420'; g.beginPath(); g.arc(-3.4, -8.8, 1.2, 0, TAU); g.arc(3.8, -8.8, 1.2, 0, TAU); g.fill();
+  g.restore();
+}
+
+function gullArt(g, x, y, s, flap) {
+  g.save();
+  g.translate(x, y);
+  g.scale(s, s);
+  const f = Math.sin(flap) * 9;
+  g.fillStyle = '#8f9bb0';
+  for (const d of [-1, 1]) {
+    g.beginPath(); g.moveTo(d * 5, -8); g.quadraticCurveTo(d * 32, -34 + f, d * 70, 2 + f); g.quadraticCurveTo(d * 38, -8 + f, d * 6, 14); g.fill();
+    g.fillStyle = '#20263a'; g.beginPath(); g.moveTo(d * 53, -13 + f); g.quadraticCurveTo(d * 63, -8 + f, d * 70, 2 + f); g.quadraticCurveTo(d * 58, -4 + f, d * 48, -5 + f); g.fill();
+    g.fillStyle = '#8f9bb0';
+  }
+  g.fillStyle = '#f7f7f2'; g.beginPath(); g.ellipse(0, 2, 10, 22, 0, 0, TAU); g.fill();
+  g.beginPath(); g.moveTo(-7, 18); g.lineTo(0, 36); g.lineTo(7, 18); g.fill();
+  g.beginPath(); g.arc(0, -21, 8.6, 0, TAU); g.fill();
+  g.fillStyle = '#f2a33a'; g.beginPath(); g.moveTo(-3.6, -27); g.lineTo(0, -40); g.lineTo(3.6, -27); g.fill();
+  g.fillStyle = '#d8402f'; g.beginPath(); g.arc(0.6, -34, 1.4, 0, TAU); g.fill();
+  g.fillStyle = '#151a28'; g.beginPath(); g.arc(-4.4, -23, 1.6, 0, TAU); g.arc(4.4, -23, 1.6, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------------------------------------------------------------- sound, all synthesised
+
+const sound = {
+  on: true, ctx: null,
+  start() {
+    if (this.ctx) { this.ctx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const c = this.ctx = new AC();
+    this.out = c.createGain();
+    this.out.gain.value = this.on ? 0.8 : 0;
+    this.out.connect(c.destination);
+    const buf = this.noise = c.createBuffer(1, c.sampleRate * 3, c.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const surf = c.createBufferSource(); surf.buffer = buf; surf.loop = true;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    this.surf = c.createGain(); this.surf.gain.value = 0.05;
+    const swell = c.createOscillator(), depth = c.createGain();
+    swell.frequency.value = 0.13; depth.gain.value = 0.035;
+    swell.connect(depth).connect(this.surf.gain); swell.start();
+    surf.connect(lp).connect(this.surf).connect(this.out); surf.start();
+    const hum = c.createOscillator(); hum.type = 'triangle'; hum.frequency.value = 87;
+    this.hum = c.createGain(); this.hum.gain.value = 0;
+    hum.connect(this.hum).connect(this.out); hum.start();
+  },
+  set(v) { this.on = v; if (this.ctx) this.out.gain.setTargetAtTime(v ? 0.8 : 0, this.ctx.currentTime, 0.05); },
+  tone(f0, f1, len, vol, type = 'sine', pan = 0, when = 0) {
+    const c = this.ctx; if (!c) return;
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + when;
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g);
+    if (c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); g.connect(p).connect(this.out); } else g.connect(this.out);
+    o.start(t); o.stop(t + len + 0.05);
+  },
+  hiss(freq, len, vol) {
+    const c = this.ctx; if (!c) return;
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime;
+    s.buffer = this.noise; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    s.connect(f).connect(g).connect(this.out); s.start(t, Math.random() * 2); s.stop(t + len);
+  },
+  crawl() { this.hiss(1900, 0.09, 0.05); },
+  tuck() { this.tone(300, 170, 0.09, 0.09, 'triangle'); },
+  crab(pan, v) { this.tone(1500, 900, 0.03, v, 'square', pan); this.tone(1700, 950, 0.03, v, 'square', pan, 0.07); },
+  gull() { for (let i = 0; i < 3; i++) this.tone(1250 - i * 60, 720, 0.24, 0.1, 'sawtooth', 0.2, i * 0.2); },
+  snatch() { this.hiss(700, 0.35, 0.35); this.tone(420, 90, 0.4, 0.2, 'triangle'); },
+  rumble() { this.hiss(90, 1.4, 0.9); },
+  sea() { this.hiss(900, 1.3, 0.16); [392, 494, 587, 784].forEach((f, i) => this.tone(f, f, 0.7, 0.09, 'sine', 0, i * 0.12)); },
+};
+
+// ---------------------------------------------------------------- state
+
+let b, sandPic, mask, maskG, beamCv, beamG, litCv, litG;
+let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(), daily = true;
+let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
+let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
+let hintFor = 0, pointer = null, trackGap = 0, over = 0, stats;
+const keys = new Set();
+
+function load(n) {
+  b = makeBeach(n, seed);
+  const s = paintSand(b);
+  sandPic = s;
+  mask = canvas(W * MASK, b.H * MASK); maskG = mask.getContext('2d');
+  beamCv = canvas(W * MASK, b.H * MASK); beamG = beamCv.getContext('2d');
+  turtle = { x: b.nest.x, y: b.nest.y - 6, face: -Math.PI / 2, tuck: 1, phase: 0, scale: 1, lit: false, moving: false, stuck: 0 };
+  angle = b.speed > 0 ? Math.PI * 1.35 : Math.PI * 0.05;
+  spin = b.speed; spinFor = 9;
+  notice = 0; dive = null; storm = null; stormIn = 6; flash = 0; over = 0;
+  camY = targetCam();
+}
+
+function begin() {
+  sound.start();
+  results = [];
+  $('title').hidden = $('end').hidden = true;
+  load(0);
+  mode = 'crawl';
+  eggs();
+  say('Hold to crawl up to the sea.', 4);
+}
+
+function say(text, secs) { $('hint').textContent = text; $('hint').classList.add('on'); hintFor = secs; }
+
+const HINTS = [null, 'Crabs pinch. Tuck in and they walk right past.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Listen for thunder. Lightning shows everything.', 'Last one. Go.'];
+
+function finish(home) {
+  results.push(home);
+  eggs();
+  if (results.length < CLUTCH) {
+    load(results.length);
+    mode = 'crawl';
+    if (HINTS[b.n]) say(HINTS[b.n], 3.4);
+    return;
+  }
+  mode = 'end';
+  const n = results.filter(Boolean).length;
+  $('tally').textContent = n === 0 ? 'None of the seven made it' : `${n} of 7 reached the sea`;
+  $('verdict').textContent = ['The gulls slept well.', 'One is a start.', 'Two sets of tracks in the wet sand.', 'Three heads in the waves.', 'More than half. Good night for turtles.', 'Five of them, already past the breakers.', 'One short of the whole nest.', 'The whole nest. The gulls went hungry.'][n];
+  $('row').innerHTML = results.map(r => egg(r ? 'home' : 'lost')).join('');
+  $('share').textContent = 'Copy my result';
+  $('end').hidden = false;
+  $('again').focus({ preventScroll: true });
+}
+
+function egg(kind) {
+  if (kind === 'home') return '<svg viewBox="0 0 32 38"><g fill="#79a765"><ellipse cx="6" cy="13" rx="7" ry="3.4" transform="rotate(30 6 13)"/><ellipse cx="26" cy="13" rx="7" ry="3.4" transform="rotate(-30 26 13)"/><circle cx="16" cy="6" r="5"/><ellipse cx="8" cy="30" rx="4" ry="2.6" transform="rotate(-40 8 30)"/><ellipse cx="24" cy="30" rx="4" ry="2.6" transform="rotate(40 24 30)"/></g><ellipse cx="16" cy="20" rx="10" ry="12.5" fill="#4c8259"/><path d="M16 12l5 4-1 7-4 4-4-4-1-7z" fill="#8cb96f"/></svg>';
+  if (kind === 'lost') return '<svg viewBox="0 0 32 38"><path d="M9 35C10 20 16 8 25 3c2 12-3 23-13 27z" fill="#b9c3d3"/><path d="M8 36C12 24 17 14 23 7" stroke="#59647c" stroke-width="1.6" fill="none"/></svg>';
+  return `<svg viewBox="0 0 32 38"><ellipse cx="16" cy="20" rx="11" ry="14" fill="#fff6e4" opacity="${kind === 'now' ? 1 : 0.38}"/></svg>`;
+}
+
+function eggs() {
+  $('clutch').innerHTML = Array.from({ length: CLUTCH }, (_, i) => egg(i < results.length ? (results[i] ? 'home' : 'lost') : i === results.length ? 'now' : 'egg')).join('');
+}
+
+// ---------------------------------------------------------------- light
+
+const inBeam = (x, y) => angleGap(Math.atan2(y - LAMP.y, x - LAMP.x), angle) < b.wedge / 2;
+
+function shaded(x, y) {
+  const dx = x - LAMP.x, dy = y - LAMP.y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+  return b.circles.some(c => {
+    const along = (c.x - LAMP.x) * ux + (c.y - LAMP.y) * uy;
+    return along > 0 && along < len - 2 && Math.abs((c.x - LAMP.x) * uy - (c.y - LAMP.y) * ux) < c.r * 0.96;
+  });
+}
+
+function castBeam(fade) {
+  maskG.globalCompositeOperation = 'destination-out';
+  maskG.fillStyle = `rgba(0,0,0,${fade})`;
+  maskG.fillRect(0, 0, mask.width, mask.height);
+
+  // Only bother with the shadows while the wedge is over the beach.
+  if (angleGap(angle, Math.PI * 0.75) > Math.PI * 0.25 + b.wedge) return;
+  const g = beamG, far = b.H + 600;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'source-over';
+  g.clearRect(0, 0, beamCv.width, beamCv.height);
+  g.setTransform(MASK, 0, 0, MASK, 0, 0);
+  g.fillStyle = '#fff';
+  for (const [k, a] of [[1, 0.35], [0.88, 0.5], [0.74, 1]]) {
+    g.globalAlpha = a;
+    g.beginPath();
+    g.moveTo(LAMP.x, LAMP.y);
+    g.arc(LAMP.x, LAMP.y, far, angle - b.wedge / 2 * k, angle + b.wedge / 2 * k);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'destination-out';
+  for (const c of b.circles) {
+    const a = Math.atan2(c.y - LAMP.y, c.x - LAMP.x), px = -Math.sin(a) * c.r * 0.96, py = Math.cos(a) * c.r * 0.96;
+    const back = c.log ? c.r : 0, ox = c.x + Math.cos(a) * back, oy = c.y + Math.sin(a) * back;
+    const ax = ox + px, ay = oy + py, bx = ox - px, by = oy - py;
+    const k = far / Math.hypot(c.x - LAMP.x, c.y - LAMP.y);
+    g.beginPath();
+    g.moveTo(ax, ay);
+    g.lineTo(LAMP.x + (ax - LAMP.x) * k, LAMP.y + (ay - LAMP.y) * k);
+    g.lineTo(LAMP.x + (bx - LAMP.x) * k, LAMP.y + (by - LAMP.y) * k);
+    g.lineTo(bx, by);
+    g.fill();
+  }
+  maskG.globalCompositeOperation = 'source-over';
+  maskG.drawImage(beamCv, 0, 0);
+}
+
+// ---------------------------------------------------------------- moving the world
+
+let W2H = 1.7;                                // view height over view width
+const viewH = () => W * W2H;
+function targetCam() { return mode === 'title' ? -30 : clamp(turtle.y - viewH() * 0.6, -30, Math.max(-30, b.H - viewH())); }
+
+function wantedDirection() {
+  let x = 0, y = 0;
+  if (keys.has('ArrowLeft') || keys.has('a')) x--;
+  if (keys.has('ArrowRight') || keys.has('d')) x++;
+  if (keys.has('ArrowUp') || keys.has('w')) y--;
+  if (keys.has('ArrowDown') || keys.has('s')) y++;
+  if (x || y) return Math.atan2(y, x);
+  if (pointer) {
+    const wx = pointer.x * W, wy = camY + pointer.y * viewH();
+    if (Math.hypot(wx - turtle.x, wy - turtle.y) > 7) return Math.atan2(wy - turtle.y, wx - turtle.x);
+  }
+  return null;
+}
+
+function step(dt) {
+  clock += dt;
+  if (hintFor > 0 && (hintFor -= dt) <= 0) $('hint').classList.remove('on');
+
+  // The lamp.
+  if (b.turns && mode === 'crawl') {
+    spinFor -= dt;
+    // Only turn round while the light is out over the sea, so it never flips on top of you.
+    if (spinFor < 0 && Math.sin(angle) < -0.5) { spin = -spin; spinFor = 7 + b.rand() * 8; }
+  }
+  // Behind the title the beam idles back and forth over the beach.
+  angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + spin * dt);
+  if (!blind) castBeam(1 - Math.exp(-dt * 0.7));
+  flash = Math.max(0, flash - dt * 1.5);
+
+  if (sound.ctx && sound.hum) {
+    const here = Math.atan2(turtle.y - LAMP.y, turtle.x - LAMP.x);
+    const near = mode === 'crawl' ? clamp(1 - angleGap(here, angle) / 0.9, 0, 1) : 0;
+    sound.hum.gain.setTargetAtTime(near * near * 0.13, sound.ctx.currentTime, 0.05);
+  }
+  for (const c of b.crabs) {
+    c.walk += dt;
+    c.x += c.vx * dt;
+    const bump = b.circles.some(q => Math.hypot(c.x - q.x, c.y - q.y) < q.r + 15 && (q.x - c.x) * c.vx > 0);
+    if (bump || (c.x < 26 && c.vx < 0) || (c.x > W - 26 && c.vx > 0)) c.vx = -c.vx;
+    if (flash > 0.3 || (inBeam(c.x, c.y) && !shaded(c.x, c.y))) { c.seen = 1; c.sx = c.x; c.sy = c.y; } else c.seen = Math.max(0, c.seen - dt * 0.7);
+  }
+  if (mode === 'crawl') crawl(dt);
+  else if (mode === 'swim') {
+    over += dt;
+    turtle.y -= 46 * dt; turtle.phase += dt * 7; turtle.tuck = 0;
+    turtle.face = lerp(turtle.face, -Math.PI / 2, 0.08);
+    if (over > 2.3) finish(true);
+  } else if (mode === 'taken') {
+    over += dt;
+    if (dive) dive.t += dt;
+    if (over > 2) finish(false);
+  }
+  if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
+}
+
+// A gull can't land on a turtle pressed up against a rock or a log.
+const covered = t => b.circles.some(c => Math.hypot(t.x - c.x, t.y - c.y) < c.r + TURTLE_R + 9);
+
+function crawl(dt) {
+  const want = wantedDirection();
+  const t = turtle;
+  t.moving = want !== null;
+  if (t.moving && t.tuck > 0.99) t.wasTucked = true;
+  if (!t.moving && t.tuck === 0) sound.tuck();
+  t.tuck = clamp(t.tuck + (t.moving ? -7 : 6) * dt, 0, 1);
+
+  const inPit = b.pits.some(p => Math.hypot(t.x - p.x, t.y - p.y) < 19);
+  if (t.moving) {
+    t.face += (wrap(want - t.face + Math.PI) - Math.PI) * (1 - Math.exp(-dt * 11));
+    const v = SPEED * (inPit ? 0.32 : 1) * (1 - t.tuck);
+    t.x += Math.cos(t.face) * v * dt;
+    t.y += Math.sin(t.face) * v * dt;
+    t.phase += dt * 11;
+    trackGap += v * dt;
+    if (trackGap > 7) { trackGap = 0; track(); sound.crawl(); }
+  }
+  t.x = clamp(t.x, 13, W - 13);
+  t.y = Math.min(t.y, b.H - 60);
+  for (const c of b.circles) {
+    const dx = t.x - c.x, dy = t.y - c.y, d = Math.hypot(dx, dy) || 1, need = c.r + TURTLE_R - 1;
+    if (d < need) { t.x = c.x + dx / d * need; t.y = c.y + dy / d * need; }
+  }
+
+  // Being seen. Crawling in the light is nearly always fatal; tucked, you pass for a stone, for a while.
+  const beam = inBeam(t.x, t.y) && !shaded(t.x, t.y);
+  t.lit = beam || flash > 0.35;
+  if (!dive) {
+    notice += t.lit ? (t.tuck > 0.6 ? 0.42 : 3.4) * dt : -0.045 * dt;
+    notice = clamp(notice, 0, 1);
+    if (notice >= 1) { dive = { t: 0, x: t.x, y: t.y, from: t.x < W / 2 ? W + 120 : -120, hit: false }; sound.gull(); say('Gull! Get against a rock!', 1.5); }
+  }
+  if (dive) {
+    dive.t += dt;
+    if (dive.t < STRIKE - 0.25) { dive.x = t.x; dive.y = t.y; }
+    if (!dive.hit && dive.t >= STRIKE) {
+      dive.hit = true;
+      if (!covered(t)) return lose('gull');
+      sound.hiss(700, 0.2, 0.2); notice = 0.3;
+    }
+    if (dive.t > STRIKE + 1) dive = null;
+  }
+
+  for (const c of b.crabs) {
+    const d = Math.hypot(c.x - t.x, c.y - t.y);
+    c.click -= dt;
+    if (d < 150 && c.click < 0) { sound.crab((c.x - t.x) / 120, 0.05 * (1 - d / 160)); c.click = 0.5 + d / 200; }
+    if (d < 21 && t.tuck < 0.5) return lose('crab');
+  }
+
+  if (b.storm) {
+    stormIn -= dt;
+    if (stormIn < 1.1 && !storm) { storm = true; sound.rumble(); }
+    if (stormIn < 0) { flash = 1; storm = null; stormIn = 7 + b.rand() * 5; }
+  }
+
+  // First crossing teaches by timing.
+  if (b.n === 0 && !dive) {
+    const here = Math.atan2(t.y - LAMP.y, t.x - LAMP.x), eta = wrap(here - angle) / spin;
+    if (eta < 0.95 && eta > 0.1 && !shaded(t.x, t.y)) say('Light coming. Let go and tuck in.', 0.7);
+    else if (hintFor <= 0 && t.lit === false && clock % 9 < 0.05) say('Rocks throw shadows. The gulls can\u2019t see you there.', 3);
+  }
+  if (t.y < SEA + 6) {
+    mode = 'swim'; over = 0; dive = null; sound.sea(); say(['Home.', 'In she goes.', 'Splash.', 'Gone, under a wave.'][b.n % 4], 1.8);
+  }
+}
+
+function lose(to) {
+  mode = 'taken'; over = 0; turtle.by = to;
+  if (to === 'crab') { dive = null; sound.crab(0, 0.2); }
+  sound.snatch();
+  say(to === 'gull' ? 'The gull saw.' : 'Pinched.', 1.7);
+}
+
+function track() {
+  const g = sandPic.g, t = turtle;
+  g.save();
+  g.translate(t.x, t.y);
+  g.rotate(t.face + Math.PI / 2);
+  g.fillStyle = 'rgba(128,86,46,.42)';
+  const s = Math.sin(t.phase) * 2;
+  g.beginPath(); g.ellipse(-10, s, 4.2, 1.7, 0.5, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(10, -s, 4.2, 1.7, -0.5, 0, TAU); g.fill();
+  g.fillRect(-0.8, -3.5, 1.6, 7);
+  g.restore();
+}
+
+// ---------------------------------------------------------------- drawing
+
+const view = $('view'), G = view.getContext('2d');
+let px = 1;
+
+function resize() {
+  const r = view.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  view.width = Math.round(r.width * dpr);
+  view.height = Math.round(r.height * dpr);
+  px = view.width / W;
+  W2H = view.height / view.width;
+  litCv = canvas(view.width, view.height);
+  litG = litCv.getContext('2d');
+  if (b) camY = targetCam();
+}
+
+function sceneTo(g, alpha) {
+  // The slice of the sand picture behind the camera.
+  const sy = Math.max(0, camY), h = Math.min(viewH(), b.H - sy), off = sy - camY;
+  g.globalAlpha = alpha;
+  g.drawImage(sandPic.cv, 0, sy * SCENE, W * SCENE, h * SCENE, 0, off * px, W * px, h * px);
+  g.globalAlpha = 1;
+}
+
+function draw() {
+  const g = G, vh = viewH();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#0a1226';
+  g.fillRect(0, 0, view.width, view.height);
+  sceneTo(g, 0.05);
+
+  // Lit sand, cut out by the light mask.
+  litG.globalCompositeOperation = 'copy';
+  const sy = Math.max(0, camY), h = Math.min(vh, b.H - sy);
+  litG.imageSmoothingEnabled = true;
+  litG.drawImage(mask, 0, sy * MASK, W * MASK, h * MASK, 0, (sy - camY) * px, W * px, h * px);
+  litG.globalCompositeOperation = 'source-over';
+  if (flash > 0) { litG.fillStyle = `rgba(255,255,255,${Math.min(0.7, flash)})`; litG.fillRect(0, 0, litCv.width, litCv.height); }
+  litG.globalCompositeOperation = 'source-in';
+  sceneTo(litG, 1);
+  g.drawImage(litCv, 0, 0);
+
+  g.setTransform(px, 0, 0, px, 0, -camY * px);
+  sea(g);
+
+  // The light in the air.
+  if (Math.sin(angle) > -0.35 && Math.cos(angle) < 0.3) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const beam = g.createRadialGradient(LAMP.x, LAMP.y, 10, LAMP.x, LAMP.y, 900);
+    beam.addColorStop(0, 'rgba(255,226,150,.5)');
+    beam.addColorStop(0.35, 'rgba(255,220,150,.13)');
+    beam.addColorStop(1, 'rgba(255,220,150,.05)');
+    g.fillStyle = beam;
+    g.beginPath(); g.moveTo(LAMP.x, LAMP.y); g.arc(LAMP.x, LAMP.y, 2200, angle - b.wedge / 2, angle + b.wedge / 2); g.fill();
+    g.restore();
+  }
+
+  const t = turtle;
+  for (const c of b.crabs) {
+    if (c.seen > 0) { g.globalAlpha = c.seen; crabArt(g, c.sx, c.sy, c.walk); }
+    const near = clamp(1.5 - Math.hypot(c.x - t.x, c.y - t.y) / 62, 0, 0.75) * (mode === 'end' ? 0 : 1);
+    if (near > 0 && c.seen < 1) { g.globalAlpha = near; crabArt(g, c.x, c.y, c.walk); }
+    g.globalAlpha = 1;
+  }
+
+  // The turtle carries a scrap of its own moonlight so you never lose it.
+  const taken = mode === 'taken' && t.by === 'gull' && dive;
+  if (!taken) {
+    const glow = g.createRadialGradient(t.x, t.y, 4, t.x, t.y, 58);
+    glow.addColorStop(0, 'rgba(150,190,235,.26)');
+    glow.addColorStop(1, 'rgba(150,190,235,0)');
+    g.fillStyle = glow; g.fillRect(t.x - 60, t.y - 60, 120, 120);
+    if (mode === 'taken') g.globalAlpha = clamp(1.6 - over, 0, 1);
+    if (mode === 'swim') g.globalAlpha = clamp(2 - over, 0, 1);
+    turtleArt(g, t, t.tuck, t.phase);
+    g.globalAlpha = 1;
+  }
+  if (dive) drawDive(g, t, taken);
+  lighthouse(g);
+
+  g.setTransform(px, 0, 0, px, 0, 0);
+  if (storm) { g.fillStyle = `rgba(150,170,220,${calm ? 0.05 : 0.04 + 0.04 * Math.sin(clock * 9)})`; g.fillRect(0, 0, W, vh); }
+  const shade = g.createLinearGradient(0, 0, 0, 110);
+  shade.addColorStop(0, 'rgba(7,13,28,.62)'); shade.addColorStop(1, 'rgba(7,13,28,0)');
+  g.fillStyle = shade; g.fillRect(0, 0, W, 110);
+  if (mode === 'crawl' || mode === 'taken') { eye(g, W / 2, 82); dial(g); }
+}
+
+function sea(g) {
+  if (camY > SEA + 40) return;
+  const swell = Math.sin(clock * 0.9) * 7;
+  const edge = (y, amp, sp) => {
+    g.beginPath(); g.moveTo(0, -60);
+    for (let x = 0; x <= W; x += 10) g.lineTo(x, y + swell + Math.sin(x * 0.024 + clock * sp) * amp + Math.sin(x * 0.061 - clock * sp * 0.7) * amp * 0.4);
+    g.lineTo(W, -60); g.closePath();
+  };
+  g.fillStyle = 'rgba(205,235,232,.55)'; edge(SEA + 5, 6, 0.7); g.fill();
+  const deep = g.createLinearGradient(0, -30, 0, SEA);
+  deep.addColorStop(0, '#0c1f42'); deep.addColorStop(1, '#1d5a72');
+  g.fillStyle = deep; edge(SEA, 6, 0.7); g.fill();
+  g.lineCap = 'round';
+  for (let i = 0; i < 26; i++) {
+    const x = (i * 97 + clock * (4 + i % 3)) % (W + 40) - 20, y = -20 + (i * 53) % 150, w = 8 + (i * 7) % 18;
+    const lit = clamp(1 - angleGap(Math.atan2(y - LAMP.y, x - LAMP.x), angle) / (b.wedge * 0.6), 0, 1);
+    g.strokeStyle = `rgba(190,232,232,${0.1 + 0.07 * Math.sin(clock * 1.5 + i) + lit * 0.6})`;
+    g.lineWidth = 1.6;
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + w / 2, y - 3, x + w, y); g.stroke();
+  }
+  if (mode === 'swim') {
+    // Sea sparkle around a turtle that made it.
+    for (let i = 0; i < 16; i++) {
+      const a = i * 2.4, d = 10 + ((i * 13 + over * 40) % 44);
+      g.fillStyle = `rgba(140,255,232,${clamp(1 - d / 54, 0, 1) * clamp(2.3 - over, 0, 1)})`;
+      g.beginPath(); g.arc(turtle.x + Math.cos(a) * d, turtle.y + 8 + Math.sin(a) * d * 0.7, 2, 0, TAU); g.fill();
+    }
+  }
+}
+
+function lighthouse(g) {
+  if (camY > 200) return;
+  g.fillStyle = '#1a1c2c';
+  g.beginPath(); g.moveTo(W, 8); g.quadraticCurveTo(W - 40, 20, W - 36, 58); g.quadraticCurveTo(W - 44, 100, W, 122); g.fill();
+  g.fillStyle = '#2b2d41';
+  g.beginPath(); g.moveTo(W, 20); g.quadraticCurveTo(W - 28, 30, W - 25, 60); g.quadraticCurveTo(W - 30, 92, W, 108); g.fill();
+  g.fillStyle = '#efe6d6'; g.beginPath(); g.arc(W + 4, LAMP.y, 23, 0, TAU); g.fill();
+  g.strokeStyle = '#c8473a'; g.lineWidth = 6; g.beginPath(); g.arc(W + 4, LAMP.y, 15, 0, TAU); g.stroke();
+  const lamp = g.createRadialGradient(W + 2, LAMP.y, 1, W + 2, LAMP.y, 46);
+  lamp.addColorStop(0, 'rgba(255,240,190,1)'); lamp.addColorStop(0.2, 'rgba(255,221,140,.8)'); lamp.addColorStop(1, 'rgba(255,210,120,0)');
+  g.fillStyle = lamp; g.beginPath(); g.arc(W + 2, LAMP.y, 46, 0, TAU); g.fill();
+}
+
+function drawDive(g, t, taken) {
+  const k = clamp(dive.t / STRIKE, 0, 1), leave = Math.max(0, dive.t - STRIKE);
+  if (k < 1) {
+    g.fillStyle = `rgba(0,0,0,${0.55 * k})`;
+    g.beginPath(); g.ellipse(dive.x, dive.y + 4, lerp(8, 33, k), lerp(4, 22, k), 0, 0, TAU); g.fill();
+    g.strokeStyle = `rgba(255,120,90,${0.3 + 0.6 * k})`; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(dive.x, dive.y + 4, lerp(60, 33, k), lerp(42, 22, k), 0, 0, TAU); g.stroke();
+    // Point out the cover.
+    g.strokeStyle = `rgba(160,235,190,${0.35 + 0.35 * Math.sin(clock * 10)})`;
+    for (const c of b.circles) if (Math.hypot(c.x - t.x, c.y - t.y) < 170) { g.beginPath(); g.arc(c.x, c.y, c.r + 9, 0, TAU); g.stroke(); }
+  }
+  const e = k * k, up = leave * leave * 330 + leave * 120;
+  const x = lerp(dive.from, dive.x, e) + (leave ? (dive.from > 0 ? -1 : 1) * leave * 90 : 0), y = lerp(dive.y + 330, dive.y + 14, e) - up;
+  if (taken) turtleArt(g, { x, y: y - 24, face: Math.sin(clock * 10) * 0.3 - Math.PI / 2, scale: 1 + leave * 0.3 }, 0, clock * 20);
+  gullArt(g, x, y, lerp(1.9, 0.92, k) + leave * 0.6, clock * (k < 1 ? 5 : 15));
+}
+
+// The gulls' attention: an eye that opens.
+function eye(g, x, y) {
+  const o = dive ? 1 : notice, w = 21, h = 1.2 + o * 11;
+  g.save();
+  g.translate(x, y);
+  g.beginPath(); g.moveTo(-w, 0); g.quadraticCurveTo(0, -h * 1.7, w, 0); g.quadraticCurveTo(0, h * 1.7, -w, 0); g.closePath();
+  g.fillStyle = '#f5ecd2'; g.fill();
+  g.save(); g.clip();
+  g.fillStyle = o > 0.75 ? '#e2553d' : '#e8a53c'; g.beginPath(); g.arc(0, 0, 8.6, 0, TAU); g.fill();
+  g.fillStyle = '#10131f'; g.beginPath(); g.arc(0, 0, 4.2, 0, TAU); g.fill();
+  g.restore();
+  g.strokeStyle = '#f5ecd2'; g.lineWidth = 2; g.lineCap = 'round'; g.stroke();
+  g.restore();
+}
+
+// Which way the lamp is pointing, for when it is off screen.
+function dial(g) {
+  if (camY < 30) return;
+  g.save();
+  g.translate(W - 30, 78);
+  g.fillStyle = 'rgba(160,180,220,.14)'; g.beginPath(); g.arc(0, 0, 15, 0, TAU); g.fill();
+  g.fillStyle = '#ffdf94'; g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 15, angle - 0.3, angle + 0.3); g.fill();
+  g.beginPath(); g.arc(0, 0, 3.4, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------------------------------------------------------------- input and loop
+
+function point(e) {
+  const r = view.getBoundingClientRect();
+  pointer = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+}
+view.addEventListener('pointerdown', e => { sound.start(); point(e); try { view.setPointerCapture(e.pointerId); } catch { /* synthetic pointers can't be captured */ } });
+view.addEventListener('pointermove', e => { if (pointer) point(e); });
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) view.addEventListener(ev, () => { pointer = null; });
+view.addEventListener('contextmenu', e => e.preventDefault());
+const keyName = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+addEventListener('keydown', e => { if (e.key.startsWith('Arrow')) e.preventDefault(); keys.add(keyName(e)); });
+addEventListener('keyup', e => keys.delete(keyName(e)));
+addEventListener('blur', () => { keys.clear(); pointer = null; });
+addEventListener('resize', resize);
+
+$('play').onclick = begin;
+$('again').onclick = () => { seed = (Math.random() * 1e9) | 0; daily = false; begin(); };
+$('mute').onclick = () => {
+  sound.set(!sound.on);
+  $('mute').textContent = sound.on ? 'Sound on' : 'Sound off';
+  $('mute').setAttribute('aria-pressed', String(!sound.on));
+};
+$('share').onclick = async () => {
+  const n = results.filter(Boolean).length;
+  const day = daily ? new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'practice beach';
+  const link = location.hostname.endsWith('github.io') ? '\n' + location.origin + location.pathname : '';
+  const text = `Little Dark Beach, ${day}\n${n}/7 ${results.map(r => (r ? '\u{1F422}' : '\u{1FAB6}')).join('')}${link}`;
+  try { await navigator.clipboard.writeText(text); $('share').textContent = 'Copied'; } catch { $('share').textContent = text; }
+};
+
+let last = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000 || 0);
+  last = now;
+  if (!manual && !document.hidden) { step(dt); draw(); }
+  requestAnimationFrame(frame);
+}
+document.addEventListener('visibilitychange', () => { if (sound.ctx) document.hidden ? sound.ctx.suspend() : sound.ctx.resume(); });
+
+resize();
+load(0);
+turtle.x = 170; turtle.y = 268; turtle.tuck = 0;   // posed for the title
+eggs();
+requestAnimationFrame(frame);
+
+// For tests and for filming: drive the clock by hand.
+window.beach = {
+  manual(v) { manual = v; }, blind(v) { blind = v; }, step, draw, begin,
+  seed(s) { seed = s; }, skipTo(n) { results = Array(n).fill(true); eggs(); load(n); mode = 'crawl'; },
+  steer(a) { keys.clear(); pointer = null; if (a) { pointer = { x: (turtle.x + Math.cos(a.dir) * 60) / W, y: (turtle.y + Math.sin(a.dir) * 60 - camY) / viewH() }; } },
+  get state() { return { mode, turtle, b, angle, spin, notice, dive, flash, stormIn, results, LAMP, camY }; },
+  lit: (x, y) => inBeam(x, y) && !shaded(x, y), shaded,
+};

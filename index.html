@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Little Dark Beach</title>
+<meta name="claude:search" content="A browser game about baby turtles crossing a night beach to the sea. The player only sees when the lighthouse beam sweeps past, and the gulls see the turtle at the same moment. Hold to crawl, let go to tuck in, hide in the shadows of rocks. Seven short crossings, dark blue and warm sand, a stealth or red light green light game.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="You can only see when the lighthouse looks. So can the gulls. Get seven baby turtles to the sea.">
+<meta name="theme-color" content="#070d1c">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="view" aria-label="A dark beach seen from above, with a baby turtle crawling to the sea"></canvas>
+  <div id="clutch" aria-hidden="true"></div>
+  <button id="mute" type="button" aria-pressed="false">Sound on</button>
+  <p id="hint" role="status"></p>
+  <section id="title" class="panel">
+    <h1>Little Dark Beach</h1>
+    <p>You can only see when the lighthouse looks. So can the gulls.</p>
+    <button id="play" type="button" class="go">Start crawling</button>
+    <p class="how">Hold anywhere to crawl that way. Let go to tuck in. Arrow keys work too.</p>
+  </section>
+  <section id="end" class="panel" hidden>
+    <h2 id="tally"></h2>
+    <div id="row" aria-hidden="true"></div>
+    <p id="verdict"></p>
+    <button id="again" type="button" class="go">Try another beach</button>
+    <button id="share" type="button" class="quiet">Copy my result</button>
+  </section>
+</main>
+<script src="game.js"></script>
+</body>
+</html>
