@@ -396,7 +396,7 @@ const sound = {
 
 // ---------------------------------------------------------------- state
 
-let b, sandPic, mask, maskG, beamCv, beamG, litCv, litG;
+let b, sandPic, boltCv, mask, maskG, beamCv, beamG, litCv, litG;
 let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(), daily = true;
 let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
 let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
@@ -410,6 +410,7 @@ function load(n) {
   sandPic = s;
   mask = canvas(W * MASK, b.H * MASK); maskG = mask.getContext('2d');
   beamCv = canvas(W * MASK, b.H * MASK); beamG = beamCv.getContext('2d');
+  boltCv = b.storm ? castBolt() : null;
   turtle = { x: b.nest.x, y: b.nest.y - 6, face: -Math.PI / 2, tuck: 1, phase: 0, scale: 1, lit: false, moving: false, stuck: 0, seen: 0, hid: 0, eyed: 0 };
   angle = b.speed > 0 ? Math.PI * 1.35 : Math.PI * 0.05;
   spin = b.speed; spinFor = 9;
@@ -429,7 +430,7 @@ function begin() {
 
 function say(text, secs) { $('hint').textContent = text; $('hint').classList.add('on'); hintFor = secs; }
 
-const HINTS = [null, 'The light stops crabs. Look where they are.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Listen for thunder. Lightning shows everything.', 'Last one. Go.'];
+const HINTS = [null, 'The light stops crabs. Look where they are.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Thunder, then lightning. Shadows still hide you.', 'Last one. Go.'];
 
 function finish(home) {
   results.push(home);
@@ -506,6 +507,13 @@ function castBeam(fade) {
     g.fill();
   }
   g.globalAlpha = 1;
+  cutShadows(g);
+  maskG.globalCompositeOperation = 'source-over';
+  maskG.drawImage(beamCv, 0, 0);
+}
+
+// Rub every rock and log's shadow out of a picture of the light.
+function cutShadows(g) {
   g.globalCompositeOperation = 'destination-out';
   for (const c of b.circles) {
     const a = Math.atan2(c.y - LAMP.y, c.x - LAMP.x), px = -Math.sin(a) * c.r * 0.96, py = Math.cos(a) * c.r * 0.96;
@@ -521,8 +529,31 @@ function castBeam(fade) {
     g.lineTo(bx, by);
     g.fill();
   }
-  maskG.globalCompositeOperation = 'source-over';
-  maskG.drawImage(beamCv, 0, 0);
+}
+
+// Lightning lights the whole beach at once, from the lamp's side, so its shadows are the ones
+// the player already knows. They never move, so this is painted once for each beach.
+function castBolt() {
+  const cv = canvas(W * MASK, b.H * MASK), g = cv.getContext('2d');
+  g.scale(MASK, MASK);
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, W, b.H);
+  cutShadows(g);
+  // Rocks and logs stay lit on top, and a little light gets into the shadows.
+  g.globalCompositeOperation = 'source-over';
+  for (const t of b.things) {
+    g.save();
+    g.translate(t.x, t.y);
+    g.rotate(t.tilt);
+    g.beginPath();
+    if (t.kind === 'log') g.roundRect(-38, -11, 77, 22, 10); else g.arc(0, 0, t.r, 0, TAU);
+    g.fill();
+    g.restore();
+  }
+  g.globalCompositeOperation = 'destination-over';
+  g.globalAlpha = 0.15;
+  g.fillRect(0, 0, W, b.H);
+  return cv;
 }
 
 // ---------------------------------------------------------------- moving the world
@@ -653,13 +684,13 @@ function crawl(dt) {
   // once and remember, so a second pass brings one down. Only the light missing you in a shadow
   // makes them forget. Passes are counted by how far the lamp turns, so its speed doesn't matter.
   const under = inBeam(t.x, t.y), dark = shaded(t.x, t.y), beam = under && !dark, part = swept / b.wedge;
-  t.lit = beam || flash > 0.35;
+  t.lit = beam || (flash > 0.35 && !dark);
   if (!dive) {
     if (beam) {
       if (!t.seen) { glance = { t: 0, x: t.x, y: t.y }; sound.look(); }
       t.seen += part;
       notice += t.tuck > 0.6 ? LOOK * part : 3.4 * dt;
-    } else if (t.lit) notice += t.tuck > 0.6 ? 0 : 3.4 * dt;   // lightning only catches a crawler
+    } else if (t.lit) notice += t.tuck > 0.6 ? 0 : 3.4 * dt;   // lightning only catches a crawler in the open
     else if (under) { t.hid += part; notice -= CALM * part; }
     if (!under && (t.seen || t.hid)) {
       if (t.seen > 0.5 && !told.look) { told.look = true; say('They saw something. Next time, be in a shadow.', 3.4); }
@@ -755,7 +786,11 @@ function draw() {
   litG.imageSmoothingEnabled = true;
   litG.drawImage(mask, 0, sy * MASK, W * MASK, h * MASK, 0, (sy - camY) * px, W * px, h * px);
   litG.globalCompositeOperation = 'source-over';
-  if (flash > 0) { litG.fillStyle = `rgba(255,255,255,${Math.min(0.7, flash)})`; litG.fillRect(0, 0, litCv.width, litCv.height); }
+  if (flash > 0 && boltCv) {
+    litG.globalAlpha = Math.min(0.7, flash);
+    litG.drawImage(boltCv, 0, sy * MASK, W * MASK, h * MASK, 0, (sy - camY) * px, W * px, h * px);
+    litG.globalAlpha = 1;
+  }
   litG.globalCompositeOperation = 'source-in';
   sceneTo(litG, 1);
   g.drawImage(litCv, 0, 0);
