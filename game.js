@@ -658,7 +658,8 @@ function cutShadows(g) {
       const off = i / 8, turn = a + Math.asin(off * c.r * 0.96 / away), d = shadowEnd(c, turn, off);
       g.lineTo(LAMP.x + Math.cos(turn) * d, LAMP.y + Math.sin(turn) * d);
     }
-    g.lineTo(bx, by);
+    // A rock's shadow starts from its far side, so the light keeps the whole rock.
+    if (c.log) g.lineTo(bx, by); else g.arc(c.x, c.y, c.r * 0.96, a - Math.PI / 2, a + Math.PI / 2);
     if (c.log) {
       // A log keeps its own shadow off its back.
       const l = c.log, back = new Path2D(), hole = new Path2D();
