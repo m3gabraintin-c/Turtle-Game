@@ -15,6 +15,8 @@ const REACH = 46;            // a crab puts its claws up when a crawling turtle 
 const PINCH = 34;            // and pinches one still this close when the warning runs out
 const WARN = 0.75;           // seconds the claws are up before the pinch
 const GLIDE = 1.5;           // seconds a gull's shadow takes to cross the sand
+// Where each turtle that made it waits in the sea for the last one, whose place is the first.
+const POD = [[172, 8], [128, -30], [216, -34], [172, -72], [84, -76], [258, -80], [128, -116]];
 const TAU = Math.PI * 2;
 
 const $ = id => document.getElementById(id);
@@ -391,6 +393,7 @@ const sound = {
   gull() { for (let i = 0; i < 3; i++) this.tone(1250 - i * 60, 720, 0.24, 0.1, 'sawtooth', 0.2, i * 0.2); },
   snatch() { this.hiss(700, 0.35, 0.35); this.tone(420, 90, 0.4, 0.2, 'triangle'); },
   rumble() { this.hiss(90, 1.4, 0.9); },
+  found(n) { [196, 294, 392, 494, 587, 740, 784].slice(0, n).forEach((f, i) => this.tone(f, f, 1.6, 0.07, 'sine', (i % 3 - 1) * 0.4, i * 0.16)); },
   sea() { this.hiss(900, 1.3, 0.16); [392, 494, 587, 784].forEach((f, i) => this.tone(f, f, 0.7, 0.09, 'sine', 0, i * 0.12)); },
 };
 
@@ -401,6 +404,7 @@ let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(
 let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
 let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
 let glance = null, swept = 0, told = {};       // a gull's shadow going over, how far the lamp just turned, tips already given
+let pod = null;                               // the turtles in the sea, once the seventh gets home
 let tipIn = 0, dusk = 0;                     // first crossing: when the shadow tip shows, how long the first light lingers
 let hintFor = 0, pointer = null, trackGap = 0, over = 0, stats;
 const keys = new Set();
@@ -418,7 +422,7 @@ function load(n) {
   notice = 0; dive = null; glance = null; storm = null; stormIn = 6; flash = 0; over = 0;
   // The first turtle hatches just as the light has gone over, so the player starts with a look at
   // the beach and its shadows, and the light isn't back for a whole turn.
-  tipIn = 2.8; dusk = n === 0 ? TAU - 1 : 0;
+  pod = null; tipIn = 2.8; dusk = n === 0 ? TAU - 1 : 0;
   if (dusk) {
     const past = Math.atan2(turtle.y - LAMP.y, turtle.x - LAMP.x) + b.wedge / 2 + 0.06;
     for (angle = Math.PI / 2 - b.wedge / 2; angle < past; angle += 0.04) castBeam(0);
@@ -569,7 +573,7 @@ function castBolt() {
 
 let W2H = 1.7;                                // view height over view width
 const viewH = () => W * W2H;
-function targetCam() { return mode === 'title' ? -30 : clamp(turtle.y - viewH() * 0.6, -30, Math.max(-30, b.H - viewH())); }
+function targetCam() { return pod ? -230 : mode === 'title' ? -30 : clamp(turtle.y - viewH() * 0.6, -30, Math.max(-30, b.H - viewH())); }
 
 function wantedDirection() {
   let x = 0, y = 0;
@@ -603,6 +607,12 @@ function step(dt) {
     turn *= lerp(1, LINGER, clamp(1 - gap / 0.2, 0, 1));
   }
   swept = Math.abs(turn);
+  if (pod) {
+    // The last look goes out to sea, and stays there.
+    const to = Math.atan2(-50 - LAMP.y, 172 - LAMP.x) + Math.sin(clock * 0.5) * 0.05;
+    b.wedge = Math.min(0.66, b.wedge + dt * 0.12);   // wide enough to hold them all
+    turn = clamp(wrap(to - angle + Math.PI) - Math.PI, -1.3 * dt, 1.3 * dt);
+  }
   angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + turn);
   if (glance && (glance.t += dt) > GLIDE) glance = null;
   if (mode === 'crawl') dusk = Math.max(0, dusk - swept);
@@ -616,6 +626,7 @@ function step(dt) {
   }
   crabs(dt);
   if (mode === 'crawl') crawl(dt);
+  else if (pod) swimOut(dt);
   else if (mode === 'swim') {
     over += dt;
     turtle.y -= 46 * dt; turtle.phase += dt * 7; turtle.tuck = 0;
@@ -626,7 +637,22 @@ function step(dt) {
     if (dive) dive.t += dt;
     if (over > 2) finish(false);
   }
-  if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
+  if (pod) camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 1.4));
+  else if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
+}
+
+// The seventh turtle swims out to the ones that got there first. The light finds them all, then the score.
+function swimOut(dt) {
+  const t = turtle, [x, y] = POD[0], d = Math.hypot(x - t.x, y - t.y);
+  over += dt;
+  t.tuck = 0;
+  const want = d > 12 ? Math.atan2(y - t.y, x - t.x) : -Math.PI / 2;
+  t.face += (wrap(want - t.face + Math.PI) - Math.PI) * (1 - Math.exp(-dt * 3));
+  if (d > 1) { const v = Math.min(62, d * 2) * dt; t.x += (x - t.x) / d * v; t.y += (y - t.y) / d * v; }
+  for (const p of pod.all) p.phase += dt * (p === t && d > 12 ? 7 : 3);
+  if (!pod.found && over > 2 && angleGap(Math.atan2(-50 - LAMP.y, 172 - LAMP.x), angle) < 0.12) { pod.found = over; sound.found(pod.all.length); }
+  pod.glow = clamp(pod.glow + (pod.found ? dt : 0), 0, 1);
+  if (mode === 'swim' && pod.found && over > pod.found + 3) finish(true);
 }
 
 // The light stops a crab where it stands, and so does a gull overhead. In the dark it walks, and if
@@ -735,8 +761,18 @@ function crawl(dt) {
     else if ((tipIn -= dt) <= 0 && hintFor <= 0 && !t.lit) { tipIn = 9; say('Rocks throw shadows. The gulls can\u2019t see you there.', 3); }
   }
   if (t.y < SEA + 6) {
-    mode = 'swim'; over = 0; dive = null; sound.sea(); say(['Home.', 'In she goes.', 'Splash.', 'Gone, under a wave.'][b.n % 4], 1.8);
+    mode = 'swim'; over = 0; dive = null; sound.sea();
+    if (results.length === CLUTCH - 1) return lastHome();
+    say(['Home.', 'In she goes.', 'Splash.', 'Gone, under a wave.'][b.n % 4], 1.8);
   }
+}
+
+function lastHome() {
+  const n = results.filter(Boolean).length;
+  pod = { all: [turtle], found: 0, glow: 0 };
+  glance = null; storm = null;
+  for (let i = 1; i <= n; i++) pod.all.push({ x: POD[i][0], y: POD[i][1], face: -Math.PI / 2, phase: i * 1.7, scale: 1 });
+  say(['Just the one.', 'The other one waited.'][n] || 'The others waited.', 3);
 }
 
 function lose(to) {
@@ -809,7 +845,7 @@ function draw() {
   sea(g);
 
   // The light in the air.
-  if (Math.sin(angle) > -0.35 && Math.cos(angle) < 0.3) {
+  if (pod || (Math.sin(angle) > -0.35 && Math.cos(angle) < 0.3)) {
     g.save();
     g.globalCompositeOperation = 'lighter';
     const beam = g.createRadialGradient(LAMP.x, LAMP.y, 10, LAMP.x, LAMP.y, 900);
@@ -833,7 +869,8 @@ function draw() {
 
   // The turtle carries a scrap of its own moonlight so you never lose it.
   const taken = mode === 'taken' && t.by === 'gull' && dive;
-  if (!taken) {
+  if (pod) podArt(g);
+  else if (!taken) {
     const glow = g.createRadialGradient(t.x, t.y, 4, t.x, t.y, 58);
     glow.addColorStop(0, 'rgba(150,190,235,.26)');
     glow.addColorStop(1, 'rgba(150,190,235,0)');
@@ -856,31 +893,47 @@ function draw() {
 
 function sea(g) {
   if (camY > SEA + 40) return;
-  const swell = Math.sin(clock * 0.9) * 7;
+  const swell = Math.sin(clock * 0.9) * 7, top = Math.min(-60, camY - 20);
   const edge = (y, amp, sp) => {
-    g.beginPath(); g.moveTo(0, -60);
+    g.beginPath(); g.moveTo(0, top);
     for (let x = 0; x <= W; x += 10) g.lineTo(x, y + swell + Math.sin(x * 0.024 + clock * sp) * amp + Math.sin(x * 0.061 - clock * sp * 0.7) * amp * 0.4);
-    g.lineTo(W, -60); g.closePath();
+    g.lineTo(W, top); g.closePath();
   };
   g.fillStyle = 'rgba(205,235,232,.55)'; edge(SEA + 5, 6, 0.7); g.fill();
   const deep = g.createLinearGradient(0, -30, 0, SEA);
   deep.addColorStop(0, '#0c1f42'); deep.addColorStop(1, '#1d5a72');
   g.fillStyle = deep; edge(SEA, 6, 0.7); g.fill();
   g.lineCap = 'round';
-  for (let i = 0; i < 26; i++) {
-    const x = (i * 97 + clock * (4 + i % 3)) % (W + 40) - 20, y = -20 + (i * 53) % 150, w = 8 + (i * 7) % 18;
+  for (let i = 0; i < (pod ? 62 : 26); i++) {
+    const x = (i * 97 + clock * (4 + i % 3)) % (W + 40) - 20, y = i < 26 ? -20 + (i * 53) % 150 : -250 + (i * 53) % 230, w = 8 + (i * 7) % 18;
     const lit = clamp(1 - angleGap(Math.atan2(y - LAMP.y, x - LAMP.x), angle) / (b.wedge * 0.6), 0, 1);
     g.strokeStyle = `rgba(190,232,232,${0.1 + 0.07 * Math.sin(clock * 1.5 + i) + lit * 0.6})`;
     g.lineWidth = 1.6;
     g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + w / 2, y - 3, x + w, y); g.stroke();
   }
-  if (mode === 'swim') {
+  if (mode === 'swim' && !pod) {
     // Sea sparkle around a turtle that made it.
     for (let i = 0; i < 16; i++) {
       const a = i * 2.4, d = 10 + ((i * 13 + over * 40) % 44);
       g.fillStyle = `rgba(140,255,232,${clamp(1 - d / 54, 0, 1) * clamp(2.3 - over, 0, 1)})`;
       g.beginPath(); g.arc(turtle.x + Math.cos(a) * d, turtle.y + 8 + Math.sin(a) * d * 0.7, 2, 0, TAU); g.fill();
     }
+  }
+}
+
+function podArt(g) {
+  for (const t of pod.all) {
+    const x = t.x, y = t.y + Math.sin(clock * 1.6 + t.phase * 0.1) * 2, wet = clamp((SEA - t.y) / 30, 0, 1);
+    const glow = g.createRadialGradient(x, y, 4, x, y, 46);
+    glow.addColorStop(0, `rgba(170,240,230,${0.16 + 0.24 * pod.glow})`);
+    glow.addColorStop(1, 'rgba(170,240,230,0)');
+    g.fillStyle = glow; g.fillRect(x - 46, y - 46, 92, 92);
+    // A ripple either side, trailing behind.
+    g.strokeStyle = `rgba(205,240,235,${wet * (0.18 + 0.4 * pod.glow)})`; g.lineWidth = 1.6; g.lineCap = 'round';
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(x + s * 13, y - 6); g.quadraticCurveTo(x + s * 19, y + 8, x + s * 25, y + 25); g.stroke(); }
+    g.globalAlpha = t === turtle ? 1 : 0.4 + 0.6 * pod.glow;
+    turtleArt(g, { ...t, y }, 0, t.phase);
+    g.globalAlpha = 1;
   }
 }
 

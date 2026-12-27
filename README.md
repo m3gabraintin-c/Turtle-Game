@@ -2,7 +2,7 @@
 
 A small browser game about turtles. You can only see when the lighthouse looks. So can the gulls.
 
-Seven hatchlings cross the beach one at a time, and each crossing is harder. The end screen shows how many reached the sea.
+Seven hatchlings cross the beach one at a time, and each crossing is harder. The end screen shows how many reached the sea. If the seventh turtle gets home, the light goes out to sea and finds them all first.
 
 ## Play it here
 
