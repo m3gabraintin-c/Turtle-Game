@@ -401,6 +401,7 @@ let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(
 let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
 let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
 let glance = null, swept = 0, told = {};       // a gull's shadow going over, how far the lamp just turned, tips already given
+let tipIn = 0, dusk = 0;                     // first crossing: when the shadow tip shows, how long the first light lingers
 let hintFor = 0, pointer = null, trackGap = 0, over = 0, stats;
 const keys = new Set();
 
@@ -415,6 +416,14 @@ function load(n) {
   angle = b.speed > 0 ? Math.PI * 1.35 : Math.PI * 0.05;
   spin = b.speed; spinFor = 9;
   notice = 0; dive = null; glance = null; storm = null; stormIn = 6; flash = 0; over = 0;
+  // The first turtle hatches just as the light has gone over, so the player starts with a look at
+  // the beach and its shadows, and the light isn't back for a whole turn.
+  tipIn = 2.8; dusk = n === 0 ? TAU - 1 : 0;
+  if (dusk) {
+    const past = Math.atan2(turtle.y - LAMP.y, turtle.x - LAMP.x) + b.wedge / 2 + 0.06;
+    for (angle = Math.PI / 2 - b.wedge / 2; angle < past; angle += 0.04) castBeam(0);
+    angle = past;
+  }
   camY = targetCam();
 }
 
@@ -425,7 +434,7 @@ function begin() {
   load(0);
   mode = 'crawl';
   eggs();
-  say('Hold to crawl up to the sea.', 4);
+  say('Hold to crawl up to the sea.', 2.7);
 }
 
 function say(text, secs) { $('hint').textContent = text; $('hint').classList.add('on'); hintFor = secs; }
@@ -596,7 +605,8 @@ function step(dt) {
   swept = Math.abs(turn);
   angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + turn);
   if (glance && (glance.t += dt) > GLIDE) glance = null;
-  if (!blind) castBeam(1 - Math.exp(-dt * 0.7));
+  if (mode === 'crawl') dusk = Math.max(0, dusk - swept);
+  if (!blind) castBeam(1 - Math.exp(-dt * (dusk ? 0.4 : 0.7)));
   flash = Math.max(0, flash - dt * 1.5);
 
   if (sound.ctx && sound.hum) {
@@ -722,7 +732,7 @@ function crawl(dt) {
   if (b.n === 0 && !dive) {
     const here = Math.atan2(t.y - LAMP.y, t.x - LAMP.x), eta = wrap(here - angle) / spin;
     if (eta < 0.95 && eta > 0.1 && !shaded(t.x, t.y)) say('Light coming. Let go and tuck in.', 0.7);
-    else if (hintFor <= 0 && t.lit === false && clock % 9 < 0.05) say('Rocks throw shadows. The gulls can\u2019t see you there.', 3);
+    else if ((tipIn -= dt) <= 0 && hintFor <= 0 && !t.lit) { tipIn = 9; say('Rocks throw shadows. The gulls can\u2019t see you there.', 3); }
   }
   if (t.y < SEA + 6) {
     mode = 'swim'; over = 0; dive = null; sound.sea(); say(['Home.', 'In she goes.', 'Splash.', 'Gone, under a wave.'][b.n % 4], 1.8);
