@@ -24,5 +24,6 @@ The first run each day uses the same beaches for everyone. "Try another beach" g
 
 - `game.js` holds the whole game. `CROSSINGS` near the top sets the difficulty of each crossing.
 - Pictures are drawn in code on a canvas, and sounds are made with Web Audio, so there are no image or sound files.
-- `window.beach` lets a test or a filming script drive the clock by hand: `beach.manual(true)`, `beach.seed(5)`, `beach.skipTo(3)`, `beach.step(1/60)`, `beach.draw()`.
+- The sand, rocks and sky are painted once for each beach. The shafts of light, haze, glow, rain and spray are drawn on top every frame, and none of them change the rules. If a phone can't keep up, the game turns the glow, weather and blur off by itself.
+- `window.beach` lets a test or a filming script drive the clock by hand: `beach.manual(true)`, `beach.seed(5)`, `beach.skipTo(3)`, `beach.step(1/60)`, `beach.draw()`. `beach.rich(false)` shows the plainer version a slow phone gets.
 - The font is Averia Serif Libre, under the SIL Open Font License (`fonts/LICENSE`).
