@@ -765,7 +765,8 @@ function step(dt) {
   } else if (mode === 'taken') {
     over += dt;
     if (dive) dive.t += dt;
-    if (over > 2) finish(false);
+    if (turtle.by === 'crab') haul(dt);
+    if (over > (turtle.by === 'crab' ? 2.4 : 2)) finish(false);
   }
   if (pod) camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 1.4));
   else if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
@@ -785,6 +786,32 @@ function swimOut(dt) {
   if (mode === 'swim' && pod.found && over > pod.found + 3) finish(true);
 }
 
+// Which way along the beach a crab has the longest clear run: -1 for left, 1 for right.
+function clearSide(c) {
+  const run = side => Math.min(140, ...b.circles.filter(q => (q.x - c.x) * side > 0 && Math.abs(q.y - c.y) < q.r + 14).map(q => Math.abs(q.x - c.x) - q.r));
+  const left = run(-1), right = run(1);
+  return left === right ? (c.x < W / 2 ? -1 : 1) : left > right ? -1 : 1;
+}
+
+// A pinched turtle gets picked up and carried off sideways, still paddling.
+function haul(dt) {
+  const t = turtle, c = t.crab, lift = 1 - Math.exp(-dt * 9);
+  if (over > 0.45 && !(inBeam(c.x, c.y) && !shaded(c.x, c.y))) {   // even now, the light stops a crab
+    c.x += c.vx * dt; c.walk += dt * 2.4;
+    for (const q of b.circles) {
+      const dx = c.x - q.x, dy = c.y - q.y, d = Math.hypot(dx, dy) || 1, need = q.r + 14;
+      if (d < need) { c.x = q.x + dx / d * need; c.y = q.y + dy / d * need; }
+    }
+    c.click -= dt;
+    if (c.click < 0) { sound.crab((c.x - W / 2) / 200, 0.05 * clamp(2.4 - over, 0, 1)); c.click = 0.17; }
+  }
+  t.x = lerp(t.x, c.x, lift);
+  t.y = lerp(t.y, c.y - 31 + Math.sin(c.walk * 9) * 1.5, lift);
+  if (over > 0.45) t.x = c.x;
+  t.face += (wrap(-Math.PI / 2 - t.face + Math.PI) - Math.PI) * lift;
+  t.tuck = lerp(t.tuck, 0.25, lift); t.phase += dt * 13;
+}
+
 // The light stops a crab where it stands, and so does a gull overhead. In the dark it walks, and if
 // a turtle crawls too close it puts its claws up first. Tuck in or back off and it loses interest.
 function crabs(dt) {
@@ -800,7 +827,7 @@ function crabs(dt) {
         if (!told.claws) { told.claws = true; say('Claws up. Let go!', 1.6); }
       }
       c.rile = Math.min(1, c.rile + dt / WARN);
-      if (c.rile === 1 && d < PINCH) { lose('crab'); return; }
+      if (c.rile === 1 && d < PINCH) { lose('crab', c); return; }
       continue;
     }
     if (c.rile) {
@@ -905,9 +932,9 @@ function lastHome() {
   say(['Just the one.', 'The other one waited.'][n] || 'The others waited.', 3);
 }
 
-function lose(to) {
-  mode = 'taken'; over = 0; turtle.by = to;
-  if (to === 'crab') { dive = null; sound.crab(0, 0.2); }
+function lose(to, crab) {
+  mode = 'taken'; over = 0; turtle.by = to; turtle.crab = crab;
+  if (to === 'crab') { dive = null; sound.crab(0, 0.2); crab.vx = 74 * clearSide(crab); crab.click = 0; }
   sound.snatch();
   say(to === 'gull' ? 'The gull saw.' : 'Pinched.', 1.7);
 }
@@ -985,10 +1012,10 @@ function draw() {
   const t = turtle;
   for (const c of b.crabs) {
     const near = clamp(1.5 - Math.hypot(c.x - t.x, c.y - t.y) / 62, 0, 0.75) * (mode === 'end' ? 0 : 1);
-    const body = c.rile ? 1 : Math.max(near, c.seen * 4 - 3);   // the body fades fast, the eyes slowly
+    const body = c === t.crab ? clamp((2.3 - over) / 0.5, 0, 1) : c.rile ? 1 : Math.max(near, c.seen * 4 - 3);   // the body fades fast, the eyes slowly
     if (body > 0 && c.held && inBeam(c.x, c.y) && c.seen === 1) footing(g, c.x, c.y + 3, 11, 1);
     if (body > 0) { g.globalAlpha = body; crabArt(g, c.x, c.y, c.walk, c.rile ? Math.min(1, c.rile * 5) : c.held ? -1 : 0); g.globalAlpha = 1; }
-    if (body < 1 && c.seen > 0) crabEyes(g, c.x, c.y, c.seen);
+    if (body < 1 && c.seen > 0 && c !== t.crab) crabEyes(g, c.x, c.y, c.seen);
     g.globalAlpha = 1;
   }
 
@@ -999,10 +1026,11 @@ function draw() {
     const glow = g.createRadialGradient(t.x, t.y, 4, t.x, t.y, 58);
     glow.addColorStop(0, 'rgba(150,190,235,.26)');
     glow.addColorStop(1, 'rgba(150,190,235,0)');
+    g.globalAlpha = t.crab ? clamp((2.3 - over) / 0.5, 0, 1) : 1;
     g.fillStyle = glow; g.fillRect(t.x - 60, t.y - 60, 120, 120);
-    if (mode === 'taken') g.globalAlpha = clamp(1.6 - over, 0, 1);
+    if (mode === 'taken') g.globalAlpha = clamp((2.3 - over) / 0.5, 0, 1);
     if (mode === 'swim') g.globalAlpha = clamp(2 - over, 0, 1);
-    if (t.warm && t.y > SEA + 8) footing(g, t.x, t.y, 11, t.warm);
+    if (t.warm && t.y > SEA + 8 && !t.crab) footing(g, t.x, t.y, 11, t.warm);
     turtleArt(g, t, t.tuck, t.phase);
     g.globalAlpha = 1;
   }
