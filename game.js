@@ -564,8 +564,11 @@ function say(text, secs) { $('hint').textContent = text; $('hint').classList.add
 
 const HINTS = [null, 'The light stops crabs. Look where they are.', 'Footprints are deep. Go around them.', 'The light is going the other way.', 'Now it changes its mind.', 'Thunder, then lightning. Shadows still hide you.', 'Last one. Go.'];
 
-function finish(home) {
-  results.push(home);
+// Each result is 'home', or what got the turtle: 'gull' or 'crab'.
+const homeCount = () => results.filter(r => r === 'home').length;
+
+function finish(how) {
+  results.push(how);
   eggs();
   if (results.length < CLUTCH) {
     load(results.length);
@@ -574,10 +577,11 @@ function finish(home) {
     return;
   }
   mode = 'end';
-  const n = results.filter(Boolean).length;
+  const n = homeCount();
   $('tally').textContent = n === 0 ? 'None of the seven made it' : `${n} of 7 reached the sea`;
   $('verdict').textContent = ['The gulls slept well.', 'One is a start.', 'Two sets of tracks in the wet sand.', 'Three heads in the waves.', 'More than half. Good night for turtles.', 'Five of them, already past the breakers.', 'One short of the whole nest.', 'The whole nest. The gulls went hungry.'][n];
-  $('row').innerHTML = results.map(r => egg(r ? 'home' : 'lost')).join('');
+  if (!n && !results.includes('gull')) $('verdict').textContent = 'The crabs ate well.';
+  $('row').innerHTML = results.map(egg).join('');
   $('share').textContent = 'Copy my result';
   $('end').hidden = false;
   $('again').focus({ preventScroll: true });
@@ -585,12 +589,13 @@ function finish(home) {
 
 function egg(kind) {
   if (kind === 'home') return '<svg viewBox="0 0 32 38"><g fill="#79a765"><ellipse cx="6" cy="13" rx="7" ry="3.4" transform="rotate(30 6 13)"/><ellipse cx="26" cy="13" rx="7" ry="3.4" transform="rotate(-30 26 13)"/><circle cx="16" cy="6" r="5"/><ellipse cx="8" cy="30" rx="4" ry="2.6" transform="rotate(-40 8 30)"/><ellipse cx="24" cy="30" rx="4" ry="2.6" transform="rotate(40 24 30)"/></g><ellipse cx="16" cy="20" rx="10" ry="12.5" fill="#4c8259"/><path d="M16 12l5 4-1 7-4 4-4-4-1-7z" fill="#8cb96f"/></svg>';
-  if (kind === 'lost') return '<svg viewBox="0 0 32 38"><path d="M9 35C10 20 16 8 25 3c2 12-3 23-13 27z" fill="#b9c3d3"/><path d="M8 36C12 24 17 14 23 7" stroke="#59647c" stroke-width="1.6" fill="none"/></svg>';
+  if (kind === 'crab') return '<svg viewBox="0 0 32 38"><g transform="rotate(14 16 19)"><path d="M12 36Q11 28 16 22" stroke="#a8412f" stroke-width="4.5" stroke-linecap="round" fill="none"/><path d="M17 16L23 6.6A11 11 0 1 1 11 6.6Z" fill="#e0644a"/><path d="M9.6 10.5A8.4 8.4 0 0 0 11 21" stroke="#f39a7c" stroke-width="2" stroke-linecap="round" fill="none"/></g></svg>';
+  if (kind === 'gull') return '<svg viewBox="0 0 32 38"><path d="M9 35C10 20 16 8 25 3c2 12-3 23-13 27z" fill="#b9c3d3"/><path d="M8 36C12 24 17 14 23 7" stroke="#59647c" stroke-width="1.6" fill="none"/></svg>';
   return `<svg viewBox="0 0 32 38"><ellipse cx="16" cy="20" rx="11" ry="14" fill="#fff6e4" opacity="${kind === 'now' ? 1 : 0.38}"/></svg>`;
 }
 
 function eggs() {
-  $('clutch').innerHTML = Array.from({ length: CLUTCH }, (_, i) => egg(i < results.length ? (results[i] ? 'home' : 'lost') : i === results.length ? 'now' : 'egg')).join('');
+  $('clutch').innerHTML = Array.from({ length: CLUTCH }, (_, i) => egg(i < results.length ? results[i] : i === results.length ? 'now' : 'egg')).join('');
 }
 
 // ---------------------------------------------------------------- light
@@ -761,12 +766,12 @@ function step(dt) {
     over += dt;
     turtle.y -= 46 * dt; turtle.phase += dt * 7; turtle.tuck = 0;
     turtle.face = lerp(turtle.face, -Math.PI / 2, 0.08);
-    if (over > 2.3) finish(true);
+    if (over > 2.3) finish('home');
   } else if (mode === 'taken') {
     over += dt;
     if (dive) dive.t += dt;
     if (turtle.by === 'crab') haul(dt);
-    if (over > (turtle.by === 'crab' ? 2.4 : 2)) finish(false);
+    if (over > (turtle.by === 'crab' ? 2.4 : 2)) finish(turtle.by);
   }
   if (pod) camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 1.4));
   else if (mode !== 'end') camY = lerp(camY, targetCam(), 1 - Math.exp(-dt * 4));
@@ -783,7 +788,7 @@ function swimOut(dt) {
   for (const p of pod.all) { p.phase += dt * (p === t && d > 12 ? 7 : 3); if (p !== t) p.warm = pod.glow; }
   if (!pod.found && over > 2 && angleGap(Math.atan2(-50 - LAMP.y, 172 - LAMP.x), angle) < 0.12) { pod.found = over; sound.found(pod.all.length); }
   pod.glow = clamp(pod.glow + (pod.found ? dt : 0), 0, 1);
-  if (mode === 'swim' && pod.found && over > pod.found + 3) finish(true);
+  if (mode === 'swim' && pod.found && over > pod.found + 3) finish('home');
 }
 
 // Which way along the beach a crab has the longest clear run: -1 for left, 1 for right.
@@ -925,7 +930,7 @@ function crawl(dt) {
 }
 
 function lastHome() {
-  const n = results.filter(Boolean).length;
+  const n = homeCount();
   pod = { all: [turtle], found: 0, glow: 0 };
   glance = null; storm = null;
   for (let i = 1; i <= n; i++) pod.all.push({ x: POD[i][0], y: POD[i][1], face: -Math.PI / 2, phase: i * 1.7, scale: 1 });
@@ -1353,10 +1358,10 @@ $('mute').onclick = () => {
   $('mute').setAttribute('aria-pressed', String(!sound.on));
 };
 $('share').onclick = async () => {
-  const n = results.filter(Boolean).length;
+  const n = homeCount();
   const day = daily ? new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'practice beach';
   const link = location.hostname.endsWith('github.io') ? '\n' + location.origin + location.pathname : '';
-  const text = `Little Dark Beach, ${day}\n${n}/7 ${results.map(r => (r ? '\u{1F422}' : '\u{1FAB6}')).join('')}${link}`;
+  const text = `Little Dark Beach, ${day}\n${n}/7 ${results.map(r => ({ home: '\u{1F422}', gull: '\u{1FAB6}', crab: '\u{1F980}' })[r]).join('')}${link}`;
   try { await navigator.clipboard.writeText(text); $('share').textContent = 'Copied'; } catch { $('share').textContent = text; }
 };
 
@@ -1380,7 +1385,7 @@ requestAnimationFrame(frame);
 // For tests and for filming: drive the clock by hand.
 window.beach = {
   manual(v) { manual = v; }, blind(v) { blind = v; }, rich(v) { rich = v; }, step, draw, begin,
-  seed(s) { seed = s; }, skipTo(n) { results = Array(n).fill(true); eggs(); load(n); mode = 'crawl'; },
+  seed(s) { seed = s; }, skipTo(n) { results = Array(n).fill('home'); eggs(); load(n); mode = 'crawl'; },
   steer(a) { keys.clear(); pointer = null; if (a) { pointer = { x: (turtle.x + Math.cos(a.dir) * 60) / W, y: (turtle.y + Math.sin(a.dir) * 60 - camY) / viewH() }; } },
   get state() { return { mode, turtle, b, angle, spin, notice, dive, flash, stormIn, results, LAMP, camY }; },
   lit: (x, y) => inBeam(x, y) && !shaded(x, y), shaded,
