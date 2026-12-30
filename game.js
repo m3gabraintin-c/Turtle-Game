@@ -166,6 +166,27 @@ function makeBeach(n, seed) {
     const y = lerp(top + 40, bottom - 60, (i + 0.3 + rand() * 0.4) / c.crabs);
     crabs.push({ x: 60 + rand() * 280, y, vx: (rand() < 0.5 ? -1 : 1) * (26 + rand() * 16), walk: rand() * 9, seen: 0, held: false, rile: 0, click: rand() * 2 });
   }
+  // Give each crab open sand to walk on: the nearest spot that is clear of rocks and has some
+  // room to either side. This comes after the dice are rolled, so the rest of the beach stays put.
+  const room = (x, y) => {
+    let left = 26, right = W - 26;
+    for (const q of circles) {
+      const up = Math.abs(q.y - y), need = q.r + 15;
+      if (up >= need) continue;
+      const half = Math.sqrt(need * need - up * up);
+      if (Math.abs(q.x - x) < half) return 0;
+      if (q.x < x) left = Math.max(left, q.x + half); else right = Math.min(right, q.x - half);
+    }
+    return right - left;
+  };
+  for (const k of crabs) {
+    let best = null, least = Infinity;
+    for (let dy = -72; dy <= 72; dy += 6) for (let x = 40; x <= W - 40; x += 5) {
+      const far = Math.abs(x - k.x) + Math.abs(dy) * 1.5;
+      if (far < least && room(x, k.y + dy) >= 90) { least = far; best = { x, y: k.y + dy }; }
+    }
+    if (best && room(k.x, k.y) < 90) Object.assign(k, best);
+  }
   return { n, ...c, H, nest, things, circles, pits, crabs, rand };
 }
 
