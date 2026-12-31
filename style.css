@@ -9,8 +9,8 @@ html,body{height:100%;margin:0;background:var(--night);color:var(--foam);overflo
 button{font:inherit;color:inherit;cursor:pointer;border:0;min-height:44px}
 button:focus-visible{outline:3px solid var(--sand);outline-offset:3px}
 #clutch{position:absolute;left:16px;top:calc(12px + env(safe-area-inset-top));display:flex;gap:5px;height:44px;align-items:center;pointer-events:none}
-#clutch svg{width:19px;height:23px}
-#mute{position:absolute;right:8px;top:calc(12px + env(safe-area-inset-top));background:none;font-size:15px;opacity:.75;padding:0 10px}
+#clutch svg{width:19px;height:23px;filter:drop-shadow(0 0 1px #070d1c) drop-shadow(0 0 3px #070d1c)}
+#mute{position:absolute;right:8px;top:calc(12px + env(safe-area-inset-top));background:none;font-size:15px;opacity:.85;padding:0 10px;text-shadow:0 0 2px #070d1c,0 0 6px #070d1c}
 #hint{position:absolute;left:24px;right:24px;bottom:calc(36px + env(safe-area-inset-bottom));margin:0;text-align:center;font-size:21px;line-height:1.25;pointer-events:none;opacity:0;transition:opacity .3s;text-shadow:0 1px 3px #000,0 0 14px #000,0 0 26px #070d1c;text-wrap:balance}
 #hint.on{opacity:1}
 .panel{position:absolute;left:0;right:0;bottom:0;padding:90px 28px calc(34px + env(safe-area-inset-bottom));background:linear-gradient(#070d1c00,#070d1ce8 32%,#070d1c);text-align:center}
