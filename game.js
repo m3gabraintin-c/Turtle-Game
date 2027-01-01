@@ -628,10 +628,24 @@ const inBeam = (x, y) => angleGap(Math.atan2(y - LAMP.y, x - LAMP.x), angle) < b
 function shadowEnd(c, ray, off) {
   const away = Math.hypot(c.x - LAMP.x, c.y - LAMP.y);
   if (!c.log) return away + c.r * (SHADOW + away / 260) * (0.6 + 0.4 * Math.sqrt(Math.max(0, 1 - off * off)));
-  // A log's shadow is measured from the line down its middle, so its five parts make one straight edge.
-  const l = c.log, dx = l.x - LAMP.x, dy = l.y - LAMP.y, tx = Math.cos(l.tilt), ty = Math.sin(l.tilt);
-  const line = (dx * ty - dy * tx) / (Math.cos(ray) * ty - Math.sin(ray) * tx);
-  return clamp(line || away, away - 14, away + 14) + 20 * (SHADOW + Math.hypot(dx, dy) / 260);
+  // A log's shadow is measured from where the ray leaves the whole log, so its five parts make one clean edge.
+  const l = c.log, dx = l.x - LAMP.x, dy = l.y - LAMP.y, D = Math.hypot(dx, dy);
+  return logExit(l, ray, D) - 10 + 20 * (SHADOW + D / 260);
+}
+
+// Where a ray from the lamp comes out of a log: a box with a round end either side.
+function logExit(l, ray, D) {
+  const r = 11 * 0.96, half = 26, c = Math.cos(l.tilt), s = Math.sin(l.tilt), ox = LAMP.x - l.x, oy = LAMP.y - l.y;
+  const u = ox * c + oy * s, v = oy * c - ox * s, du = Math.cos(ray - l.tilt), dv = Math.sin(ray - l.tilt);
+  let out = 0;
+  for (const end of [-half, half]) {
+    const near = (end - u) * du - v * dv, miss = (end - u) * dv + v * du;
+    if (Math.abs(miss) <= r) out = Math.max(out, near + Math.sqrt(r * r - miss * miss));
+  }
+  const span = (at, step, reach) => [(-reach - at) / step, (reach - at) / step].sort((a, b) => a - b);
+  const [inU, outU] = span(u, du || 1e-9, half), [inV, outV] = span(v, dv || 1e-9, r);
+  if (Math.max(inU, inV) < Math.min(outU, outV)) out = Math.max(out, Math.min(outU, outV));
+  return out || D;
 }
 
 function shaded(x, y) {
