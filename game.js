@@ -531,6 +531,7 @@ const sound = {
   crab(pan, v) { this.tone(1500, 900, 0.03, v, 'square', pan); this.tone(1700, 950, 0.03, v, 'square', pan, 0.07); },
   claws(pan) { for (let i = 0; i < 4; i++) this.tone(2100, 1200, 0.04, 0.13, 'square', pan, i * 0.11); },
   gull() { for (let i = 0; i < 3; i++) this.tone(1250 - i * 60, 720, 0.24, 0.1, 'sawtooth', 0.2, i * 0.2); },
+  bonk() { this.tone(210, 70, 0.17, 0.3, 'triangle'); this.tone(760, 420, 0.2, 0.06, 'sawtooth', 0, 0.16); },
   snatch() { this.hiss(700, 0.35, 0.35); this.tone(420, 90, 0.4, 0.2, 'triangle'); },
   rumble() { this.hiss(90, 1.4, 0.9); },
   found(n) { [196, 294, 392, 494, 587, 740, 784].slice(0, n).forEach((f, i) => this.tone(f, f, 1.6, 0.07, 'sine', (i % 3 - 1) * 0.4, i * 0.16)); },
@@ -544,6 +545,7 @@ let turtle, results = [], mode = 'title', clock = 0, camY = 0, seed = todaySeed(
 let angle = 0, spin = 1, spinFor = 0, notice = 0, dive = null, storm = null, stormIn = 8, flash = 0;
 let manual = false, blind = false;           // for tests: hand-driven clock, no light painting
 let glance = null, swept = 0, told = {};       // a gull's shadow going over, how far the lamp just turned, tips already given
+let puff = null;                              // sand and feathers where a gull hit a rock
 let pod = null;                               // the turtles in the sea, once the seventh gets home
 let tipIn = 0, dusk = 0;                     // first crossing: when the shadow tip shows, how long the first light lingers
 let hintFor = 0, pointer = null, trackGap = 0, over = 0, stats;
@@ -562,7 +564,7 @@ function load(n) {
   notice = 0; dive = null; glance = null; storm = null; stormIn = 6; flash = 0; over = 0;
   // The first turtle hatches just as the light has gone over, so the player starts with a look at
   // the beach and its shadows, and the light isn't back for a whole turn.
-  pod = null; tipIn = 2.8; dusk = n === 0 ? TAU - 1 : 0;
+  pod = null; puff = null; tipIn = 2.8; dusk = n === 0 ? TAU - 1 : 0;
   if (dusk) {
     const past = Math.atan2(turtle.y - LAMP.y, turtle.x - LAMP.x) + b.wedge / 2 + 0.06;
     for (angle = Math.PI / 2 - b.wedge / 2; angle < past; angle += 0.04) castBeam(0);
@@ -782,6 +784,7 @@ function step(dt) {
   }
   angle = mode === 'title' ? 2.12 + Math.sin(clock * 0.55 - 0.5) * 0.42 : wrap(angle + turn);
   if (glance && (glance.t += dt) > GLIDE) glance = null;
+  if (puff && (puff.t += dt) > 2) puff = null;
   if (mode === 'crawl') dusk = Math.max(0, dusk - swept);
   if (!blind) castBeam(1 - Math.exp(-dt * (dusk ? 0.4 : 0.7)));
   flash = Math.max(0, flash - dt * 1.5);
@@ -886,7 +889,7 @@ function crabs(dt) {
 }
 
 // A gull can't land on a turtle pressed up against a rock or a log.
-const covered = t => b.circles.some(c => Math.hypot(t.x - c.x, t.y - c.y) < c.r + TURTLE_R + 9);
+const cover = t => b.circles.find(c => Math.hypot(t.x - c.x, t.y - c.y) < c.r + TURTLE_R + 9);
 
 function crawl(dt) {
   const want = wantedDirection();
@@ -937,10 +940,17 @@ function crawl(dt) {
   if (dive) {
     dive.t += dt;
     if (dive.t < STRIKE - 0.25) { dive.x = t.x; dive.y = t.y; }
+    // A turtle up against a rock makes the gull swing into the rock. This only moves the picture.
+    const rock = cover(t), edge = rock ? rock.r * 0.55 / Math.hypot(t.x - rock.x, t.y - rock.y) : 0, late = dive.t > STRIKE - 0.35;
+    const to = rock && late ? { x: rock.x + (t.x - rock.x) * edge, y: rock.y + (t.y - rock.y) * edge } : dive;
+    if (!dive.aim || !late) dive.aim = { x: dive.x, y: dive.y };
+    else if (!dive.hit) { const k = 1 - Math.exp(-dt * 12); dive.aim.x = lerp(dive.aim.x, to.x, k); dive.aim.y = lerp(dive.aim.y, to.y, k); }
     if (!dive.hit && dive.t >= STRIKE) {
       dive.hit = true;
-      if (!covered(t)) return lose('gull');
-      sound.hiss(700, 0.2, 0.2); notice = 0.5;
+      if (!rock) return lose('gull');
+      sound.hiss(700, 0.2, 0.2); sound.bonk(); notice = 0.5;
+      dive.bonk = true; puff = { t: 0, ...dive.aim };
+      say(told.bonk ? 'Missed.' : rock.log ? 'Beak, meet log.' : 'Beak, meet rock.', 1.8); told.bonk = true;
     }
     if (dive.t > STRIKE + 1) dive = null;
   }
@@ -1075,6 +1085,7 @@ function draw() {
     g.globalAlpha = 1;
   }
   if (dive) drawDive(g, t, taken);
+  if (puff) puffArt(g);
   lighthouse(g);
   if (rich) bloom(g);
 
@@ -1308,9 +1319,11 @@ function drawDive(g, t, taken) {
     for (const c of b.circles) if (Math.hypot(c.x - t.x, c.y - t.y) < 170) { g.beginPath(); g.arc(c.x, c.y, c.r + 9, 0, TAU); g.stroke(); }
   }
   // Where the gull is at a moment of its dive. A few faint copies of the moments just gone make the blur.
+  const aim = dive.aim || dive;
   const at = time => {
-    const k = clamp(time / STRIKE, 0, 1), leave = Math.max(0, time - STRIKE), e = k * k, up = leave * leave * 330 + leave * 120;
-    return { x: lerp(dive.from, dive.x, e) + (leave ? (dive.from > 0 ? -1 : 1) * leave * 90 : 0), y: lerp(dive.y + 330, dive.y + 14, e) - up, size: lerp(1.9, 0.92, k) + leave * 0.6, flap: clock * (k < 1 ? 5 : 15) };
+    // One that hit a rock needs a moment, then leaves in a hurry.
+    const k = clamp(time / STRIKE, 0, 1), leave = Math.max(0, time - STRIKE - (dive.bonk ? 0.3 : 0)), e = k * k, up = leave * leave * (dive.bonk ? 900 : 330) + leave * 120;
+    return { x: lerp(dive.from, aim.x, e) + (leave ? (dive.from > 0 ? -1 : 1) * leave * 90 : 0), y: lerp(dive.y + 330, aim.y + 14, e) - up, size: lerp(1.9, 0.92, k) + leave * 0.6, flap: clock * (k < 1 ? 5 : 15) };
   };
   if (rich && !calm) for (let i = 6; i > 0; i--) {
     const m = at(Math.max(0, dive.t - i * 0.016));
@@ -1320,7 +1333,35 @@ function drawDive(g, t, taken) {
   g.globalAlpha = 1;
   const now = at(dive.t);
   if (taken) turtleArt(g, { x: now.x, y: now.y - 24, face: Math.sin(clock * 10) * 0.3 - Math.PI / 2, scale: 1 + leave * 0.3 }, 0, clock * 20);
-  gullArt(g, now.x, now.y, now.size, now.flap);
+  const daze = dive.bonk ? Math.max(0, 1 - (dive.t - STRIKE) / 0.5) : 0;
+  g.save();
+  g.translate(now.x, now.y);
+  g.rotate(Math.sin((dive.t - STRIKE) * 26) * 0.3 * daze);
+  g.scale(1 + daze * 0.12, 1 - daze * 0.2);
+  gullArt(g, 0, 0, now.size, now.flap);
+  g.restore();
+}
+
+// Sand thrown up where a gull hit a rock, and the feathers it left behind.
+function puffArt(g) {
+  const { x, y, t } = puff, out = 1 - Math.exp(-t * 5), gone = clamp((2 - t) / 0.7, 0, 1);
+  const dust = clamp(1 - t / 0.7, 0, 1);
+  for (let i = 0; i < 14 && dust; i++) {
+    const a = i * 2.4, d = out * (22 + i % 4 * 7);
+    g.fillStyle = `rgba(232,206,156,${dust * 0.55})`;
+    g.beginPath(); g.arc(x + Math.cos(a) * d, y + Math.sin(a) * d * 0.8, 1.6 + i % 3 + out * 2.5, 0, TAU); g.fill();
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = i * 1.05 + 0.4, d = out * (24 + i * 13 % 30), sway = Math.sin(t * 3.4 + i * 2);
+    g.save();
+    g.translate(x + Math.cos(a) * d + sway * 7 * t, y + Math.sin(a) * d * 0.7 - out * 10 + t * 15);
+    g.rotate(a + sway * 0.7);
+    g.fillStyle = `rgba(238,242,248,${0.92 * gone})`;
+    g.beginPath(); g.moveTo(-8, 0); g.quadraticCurveTo(-1, -4.6, 8, -0.6); g.quadraticCurveTo(0, 3.6, -8, 0); g.fill();
+    g.strokeStyle = `rgba(120,132,156,${0.8 * gone})`; g.lineWidth = 0.7;
+    g.beginPath(); g.moveTo(-10, 0.3); g.lineTo(6, -0.5); g.stroke();
+    g.restore();
+  }
 }
 
 // A gull going over for a look, seen only as its shadow on the sand.
